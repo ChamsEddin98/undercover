@@ -1,36 +1,137 @@
 """The UnderCover Agent."""
 
+import json
 import os
+from typing import Any, Literal
+from uuid import UUID
 
 import httpx
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
+from langchain_core.outputs import LLMResult
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 load_dotenv(override=True)
 
-BACKEND_URL = "http://localhost:8000"
+BACKEND_URL = "http://127.0.0.1:8000"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openai/gpt-6-luna"
-SYSTEM_PROMPT = """You are the UnderCover Agent.
-Check that the backend is running, then say hello."""
+STEP_LENGTH = 2000
 
 
 def backend() -> httpx.Client:
     """Return a client for the UnderCover backend."""
-    return httpx.Client(base_url=BACKEND_URL, timeout=10)
+    return httpx.Client(base_url=BACKEND_URL, timeout=30)
+
+
+def call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
+    """Call the backend and return its reply, or the reason it refused."""
+    with backend() as client:
+        response = client.request(method, path, json=body)
+    if response.is_client_error:
+        return f"Refused ({response.status_code}): {response.json()['detail']}"
+    response.raise_for_status()
+    return response.text
 
 
 @tool
-def check_backend() -> str:
-    """Check whether the UnderCover backend is running."""
-    with backend() as client:
-        response = client.get("/api/health")
-    response.raise_for_status()
-    return response.json()["status"]
+def get_claim(claim_id: str) -> str:
+    """Get a claim: the customer's story, the items claimed and the documents."""
+    claim = json.loads(call("GET", f"/api/claims/{claim_id}"))
+    return json.dumps({k: v for k, v in claim.items() if k not in ("steps", "payment")})
+
+
+@tool
+def get_policy(policy_id: str) -> str:
+    """Get a policy with its plan's limits, its add-ons, its trip and its travelers."""
+    return call("GET", f"/api/policies/{policy_id}")
+
+
+@tool
+def get_customer(customer_id: str) -> str:
+    """Get a customer with their earlier claims."""
+    return call("GET", f"/api/customers/{customer_id}")
+
+
+@tool
+def get_policy_wording() -> str:
+    """Get the policy wording, the contract that decides every claim."""
+    return json.loads(call("GET", "/api/policy-wording"))["text"]
+
+
+@tool
+def record_decision(
+    claim_id: str,
+    decision: Literal["approve", "decline", "refer"],
+    payout: float,
+    reason: str,
+    policy_section: str,
+) -> str:
+    """Record the decision on a claim, with the payout (0 unless approved), the
+    reason in two or three sentences and the policy section it relies on."""
+    body = {
+        "decision": decision,
+        "payout": payout,
+        "reason": reason,
+        "policy_section": policy_section,
+    }
+    return call("POST", f"/api/claims/{claim_id}/decision", body)
+
+
+@tool
+def pay_claim(claim_id: str, amount: float) -> str:
+    """Pay an approved claim its payout."""
+    return call("POST", f"/api/claims/{claim_id}/payment", {"amount": amount})
+
+
+TOOLS = [
+    get_claim,
+    get_policy,
+    get_customer,
+    get_policy_wording,
+    record_decision,
+    pay_claim,
+]
+
+
+class StepRecorder(BaseCallbackHandler):
+    """Records each tool call, tool result and message on the claim as it happens."""
+
+    raise_error = True
+
+    def __init__(self, claim_id: str) -> None:
+        self.claim_id = claim_id
+        self.tool_names: dict[UUID, str] = {}
+
+    def record(self, kind: str, name: str, content: str) -> None:
+        """Post one step to the backend."""
+        step = {"kind": kind, "name": name, "content": content[:STEP_LENGTH]}
+        with backend() as client:
+            client.post(
+                f"/api/claims/{self.claim_id}/steps", json=step
+            ).raise_for_status()
+
+    def on_tool_start(
+        self, serialized: dict[str, Any], input_str: str, *, run_id: UUID, **kwargs: Any
+    ) -> None:
+        """Record a tool call."""
+        self.tool_names[run_id] = serialized["name"]
+        self.record("tool_call", serialized["name"], input_str)
+
+    def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        """Record what a tool returned."""
+        content = getattr(output, "content", output)
+        self.record("tool_result", self.tool_names.pop(run_id), str(content))
+
+    def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
+        """Record what the model said, when it said something."""
+        text = response.generations[0][0].text
+        if text:
+            self.record("message", "agent", text)
 
 
 def model() -> ChatOpenAI:
@@ -46,11 +147,23 @@ def model() -> ChatOpenAI:
 
 def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
     """Run the agent on one claim and return its final reply."""
+    with backend() as client:
+        instructions = client.get("/api/instructions").raise_for_status().json()
+        client.post(f"/api/claims/{claim_id}/start").raise_for_status()
     agent = create_agent(
-        llm or model(), tools=[check_backend], system_prompt=SYSTEM_PROMPT
+        llm or model(), tools=TOOLS, system_prompt=instructions["text"]
     )
     result = agent.invoke(
-        {"messages": [{"role": "user", "content": f"Claim {claim_id}"}]},
-        config={"configurable": {"thread_id": thread_id}},
+        {"messages": [{"role": "user", "content": f"Please decide claim {claim_id}."}]},
+        config={
+            "configurable": {"thread_id": thread_id},
+            "callbacks": [StepRecorder(claim_id)],
+        },
     )
     return result["messages"][-1].text
+
+
+def waiting_claims() -> list[str]:
+    """Return the ids of the claims waiting in the queue."""
+    claims = json.loads(call("GET", "/api/claims"))
+    return [claim["claim_id"] for claim in claims if claim["state"] == "waiting"]

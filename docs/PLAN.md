@@ -95,11 +95,11 @@ Replaces the hello-world agent with one that decides a claim.
 - The instructions tell it to read the claim, policy, history and wording; decide; work out the payout with the calculation shown; record the decision with the section; and pay if approved. It works from the policy wording alone, as the spec says.
 - `uv run -m agent CLM-1001` works one claim; `uv run -m agent` works every waiting claim in turn.
 
-- [ ] `uv run pytest agent` passes; no test calls a model (a stub model scripts the tool calls)
-- [ ] A stub run on CLM-1001 against the test backend records steps, a decision and a payment, and leaves the claim `decided`
-- [ ] A stub run that approves over $1,000 and then calls `pay_claim` leaves the claim `awaiting_signoff` with no payment, and the agent sees the refusal
-- [ ] The agent's code reads nothing from `data/` directly (a test checks it opens no files)
-- [ ] `MODEL_NAME` still chooses the model
+- [x] `uv run pytest agent` passes; no test calls a model (a stub model scripts the tool calls)
+- [x] A stub run on CLM-1001 against the test backend records steps, a decision and a payment, and leaves the claim `decided`
+- [x] A stub run that approves over $1,000 and then calls `pay_claim` leaves the claim `awaiting_signoff` with no payment, and the agent sees the refusal
+- [x] The agent's code reads nothing from `data/` directly (a test checks it opens no files)
+- [x] `MODEL_NAME` still chooses the model
 
 ## Phase 4: the dashboard's routing, brand and main pages
 

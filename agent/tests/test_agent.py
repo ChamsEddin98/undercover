@@ -1,9 +1,15 @@
+from pathlib import Path
+
+import pytest
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
+from agent import __main__ as cli
 from agent import main
 from backend.main import app
+
+client = TestClient(app)
 
 
 class StubModel(GenericFakeChatModel):
@@ -13,23 +19,99 @@ class StubModel(GenericFakeChatModel):
         return self
 
 
-def test_check_backend(monkeypatch):
-    monkeypatch.setattr(main, "backend", lambda: TestClient(app))
-    assert main.check_backend.invoke({}) == "ok"
+def stub(*replies: AIMessage) -> StubModel:
+    return StubModel(messages=iter(replies))
 
 
-def test_run(monkeypatch):
-    monkeypatch.setattr(main, "backend", lambda: TestClient(app))
-    replies = [
-        AIMessage(
-            content="", tool_calls=[{"name": "check_backend", "args": {}, "id": "1"}]
-        ),
-        AIMessage(content="Hello! The backend is up."),
-    ]
-    assert (
-        main.run("CLM-1001", "thread-1", StubModel(messages=iter(replies)))
-        == "Hello! The backend is up."
+def calls(*tool_calls: tuple[str, dict]) -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": name, "args": args, "id": f"{name}-{n}"}
+            for n, (name, args) in enumerate(tool_calls)
+        ],
     )
+
+
+def decision(payout: float) -> dict:
+    return {
+        "claim_id": "CLM-1001",
+        "decision": "approve",
+        "payout": payout,
+        "reason": "The delay is covered.",
+        "policy_section": "3. Trip Delay",
+    }
+
+
+@pytest.fixture(autouse=True)
+def test_backend(monkeypatch):
+    monkeypatch.setattr(main, "backend", lambda: TestClient(app))
+
+
+def test_run_decides_and_pays_a_claim():
+    llm = stub(
+        calls(("get_claim", {"claim_id": "CLM-1001"})),
+        calls(
+            ("get_policy", {"policy_id": "POL-2001"}),
+            ("get_customer", {"customer_id": "CUS-3001"}),
+            ("get_policy_wording", {}),
+        ),
+        calls(("record_decision", decision(420))),
+        calls(("pay_claim", {"claim_id": "CLM-1001", "amount": 420})),
+        AIMessage(content="Approved, $420.00."),
+    )
+    assert main.run("CLM-1001", "thread-1", llm) == "Approved, $420.00."
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert claim["state"] == "decided"
+    assert claim["payment"]["amount"] == 420
+    steps = [(step["kind"], step["name"]) for step in claim["steps"]]
+    assert steps[:2] == [("tool_call", "get_claim"), ("tool_result", "get_claim")]
+    assert ("tool_result", "get_policy_wording") in steps
+    assert steps[-1] == ("message", "agent")
+    assert claim["steps"][-1]["content"] == "Approved, $420.00."
+
+
+def test_the_agent_cannot_pay_over_the_limit():
+    llm = stub(
+        calls(("record_decision", decision(1500))),
+        calls(("pay_claim", {"claim_id": "CLM-1001", "amount": 1500})),
+        AIMessage(content="Approved, $1,500.00, waiting for sign-off."),
+    )
+    main.run("CLM-1001", "thread-1", llm)
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert claim["state"] == "awaiting_signoff"
+    assert claim["payment"] is None
+    refusal = [s for s in claim["steps"] if s["name"] == "pay_claim"][-1]
+    assert refusal["content"].startswith("Refused (403)")
+    assert "sign-off" in refusal["content"]
+
+
+def test_get_claim_leaves_out_steps():
+    result = main.get_claim.invoke({"claim_id": "CLM-1001"})
+    assert '"story"' in result
+    assert '"steps"' not in result
+
+
+def test_waiting_claims():
+    assert len(main.waiting_claims()) == 25
+
+
+def test_command_line_works_named_or_waiting_claims(monkeypatch, capsys):
+    worked = []
+    monkeypatch.setattr(cli, "run", lambda claim_id, thread_id: worked.append(claim_id))
+    cli.main(["CLM-1002"])
+    cli.main([])
+    assert worked[0] == "CLM-1002"
+    assert len(worked) == 26
+    assert "CLM-1002: working" in capsys.readouterr().out
+
+
+def test_the_agent_reads_no_files():
+    for path in Path(main.__file__).parent.glob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        assert "open(" not in source
+        assert "data/" not in source
+        assert "read_text" not in source
 
 
 def test_model_name(monkeypatch):
