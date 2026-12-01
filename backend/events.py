@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -23,9 +24,9 @@ class EventBus:
     loop, so publishing hands the wake-up to the listener's loop.
     """
 
-    def __init__(self, size: int = BUFFER_SIZE) -> None:
+    def __init__(self, size: int = BUFFER_SIZE, first_id: int = 1) -> None:
         self._events: deque[Event] = deque(maxlen=size)
-        self._next_id = 1
+        self._next_id = first_id
         self._lock = threading.Lock()
         self._waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
 
@@ -39,14 +40,18 @@ class EventBus:
             loop.call_soon_threadsafe(waiter.set)
 
     def since(self, last_id: int) -> list[Event] | None:
-        """Return the events after last_id, or None if some have left the buffer."""
+        """Return the events after last_id, or None if the client must reload.
+
+        That's when some have left the buffer, or the id is from before a restart.
+        """
         with self._lock:
-            if last_id + 1 < self._next_id - len(self._events):
+            first_kept = self._next_id - len(self._events)
+            if last_id + 1 < first_kept or last_id >= self._next_id:
                 return None
             return [event for event in self._events if event.id > last_id]
 
     def last_id(self) -> int:
-        """Return the id of the latest event, or 0 when there is none."""
+        """Return the id of the latest event, or one before the first id."""
         with self._lock:
             return self._next_id - 1
 
@@ -64,4 +69,5 @@ class EventBus:
                 self._waiters.discard(waiter)
 
 
-bus = EventBus()
+# Ids start from the time in milliseconds, so they keep rising across restarts.
+bus = EventBus(first_id=time.time_ns() // 1_000_000)

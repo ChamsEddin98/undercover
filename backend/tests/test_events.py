@@ -4,7 +4,7 @@ import threading
 import pytest
 from starlette.requests import Request
 
-from backend import events
+from backend import events, main
 from backend.main import stream_events
 
 
@@ -66,3 +66,22 @@ async def test_a_new_client_starts_from_now():
     events.bus.publish("claim_updated", {"n": 1})
     event = await asyncio.wait_for(anext(stream), timeout=2)
     assert event.data == {"n": 1}
+
+
+def test_an_id_from_before_a_restart_means_reload():
+    bus = events.EventBus(first_id=1000)
+    assert bus.last_id() == 999
+    assert bus.since(999) == []
+    assert bus.since(5) is None
+    assert bus.since(1500) is None
+    bus.publish("claim_updated", {})
+    assert [e.id for e in bus.since(999) or []] == [1000]
+
+
+@pytest.mark.anyio
+async def test_an_idle_stream_sends_a_ping(monkeypatch):
+    monkeypatch.setattr(main, "PING_SECONDS", 0.05)
+    stream = aiter(stream_events(request()))
+    await anext(stream)
+    ping = await asyncio.wait_for(anext(stream), timeout=2)
+    assert ping.event == "ping"

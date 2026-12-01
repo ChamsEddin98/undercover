@@ -6,12 +6,15 @@ import TableCell from "@mui/material/TableCell";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { Link, useLoaderData } from "react-router";
-import type { Claim, Customer, Policy } from "../api";
+import { useState } from "react";
+import { Link, useLoaderData, useRevalidator } from "react-router";
+import type { Claim, Customer, Handler, Policy, Step } from "../api";
 import { DecisionChip, Panel, StateChip } from "../components";
+import { useLiveEvents } from "../live";
 import { date, label, money } from "../format";
 import type { ClaimData } from "../loaders";
 import { fontAccent, fontMono } from "../theme";
+import { SignOff } from "./SignOff";
 import { Steps } from "./Steps";
 
 function Fact({ name, value }: Readonly<{ name: string; value: string }>) {
@@ -25,7 +28,10 @@ function Fact({ name, value }: Readonly<{ name: string; value: string }>) {
   );
 }
 
-function DecisionPanel({ claim }: Readonly<{ claim: Claim }>) {
+function DecisionPanel({
+  claim,
+  handlers,
+}: Readonly<{ claim: Claim; handlers: Handler[] }>) {
   if (!claim.decision) {
     return (
       <Panel title="Decision">
@@ -53,6 +59,9 @@ function DecisionPanel({ claim }: Readonly<{ claim: Claim }>) {
       <Typography variant="body2" color="text.secondary">
         Policy section: {claim.policy_section}
       </Typography>
+      {claim.state === "awaiting_signoff" && claim.payout !== null && (
+        <SignOff payout={claim.payout} handlers={handlers} />
+      )}
       {claim.payment && (
         <Typography sx={{ mt: 2 }}>
           Paid {money(claim.payment.amount)} on {date(claim.payment.paid_at)}
@@ -159,8 +168,34 @@ function CustomerPanel({ customer }: Readonly<{ customer: Customer }>) {
   );
 }
 
+/** Steps from live events that the loaded claim doesn't hold yet. */
+function useLiveClaim(claim: Claim, loadedAt: number): Step[] {
+  const revalidator = useRevalidator();
+  const [newSteps, setNewSteps] = useState<Step[]>([]);
+  useLiveEvents(loadedAt, {
+    step_added: (step) => {
+      if (step.claim_id === claim.claim_id) {
+        setNewSteps((current) => [...current, step]);
+      }
+    },
+    claim_updated: (row) => {
+      if (row.claim_id === claim.claim_id) void revalidator.revalidate();
+    },
+    reload: () => {
+      void revalidator.revalidate();
+    },
+  });
+  const steps = new Map(claim.steps.map((step) => [step.step_id, step]));
+  for (const step of newSteps) {
+    if (step.claim_id === claim.claim_id) steps.set(step.step_id, step);
+  }
+  return [...steps.values()].sort((a, b) => a.step_id - b.step_id);
+}
+
 export function ClaimPage() {
-  const { claim, policy, customer } = useLoaderData<ClaimData>();
+  const { loadedAt, claim, policy, customer, handlers } =
+    useLoaderData<ClaimData>();
+  const steps = useLiveClaim(claim, loadedAt);
   return (
     <>
       <Box component={Link} to="/" sx={{ color: "info.main" }}>
@@ -188,7 +223,7 @@ export function ClaimPage() {
         }}
       >
         <Stack sx={{ gap: 3 }}>
-          <DecisionPanel claim={claim} />
+          <DecisionPanel claim={claim} handlers={handlers} />
           <Panel title="The customer's story">
             <Typography>{claim.story}</Typography>
           </Panel>
@@ -196,7 +231,7 @@ export function ClaimPage() {
           <DocumentsPanel claim={claim} />
         </Stack>
         <Stack sx={{ gap: 3 }}>
-          <Steps steps={claim.steps} working={claim.state === "in_progress"} />
+          <Steps steps={steps} working={claim.state === "in_progress"} />
           <PolicyPanel policy={policy} />
           <CustomerPanel customer={customer} />
         </Stack>

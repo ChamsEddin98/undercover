@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
 import { vi } from "vitest";
 import type { Claim, ClaimRow, Customer, Handler, Policy } from "./api";
@@ -79,22 +79,72 @@ export const handlers: Handler[] = [
   },
 ];
 
+/** Answers fetch from a map of "path" or "METHOD path" to a JSON body, or to a
+ * [status, body] pair. Anything else is a 404. */
 export function stubApi(responses: Record<string, unknown>) {
-  const fetchMock = vi.fn((path: string) => {
-    if (!(path in responses)) {
+  const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+    const key = init?.method ? `${init.method} ${path}` : path;
+    if (!(key in responses)) {
       return Promise.resolve(
         new Response(JSON.stringify({ detail: `${path} not found` }), {
           status: 404,
         }),
       );
     }
-    return Promise.resolve(new Response(JSON.stringify(responses[path])));
+    const answer = responses[key];
+    const [status, body] =
+      Array.isArray(answer) && typeof answer[0] === "number"
+        ? (answer as [number, unknown])
+        : [200, answer];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
 
+const sources: FakeEventSource[] = [];
+
+/** Stands in for the browser's EventSource, so tests can send live events. */
+export class FakeEventSource {
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  static readonly CLOSED = 2;
+  readyState = 1;
+  closed = false;
+  private listeners = new Map<string, (event: MessageEvent<string>) => void>();
+
+  constructor(readonly url: string) {
+    sources.push(this);
+  }
+
+  addEventListener(
+    type: string,
+    listener: (event: MessageEvent<string>) => void,
+  ) {
+    this.listeners.set(type, listener);
+  }
+
+  close() {
+    this.closed = true;
+  }
+
+  emit(type: string, data: unknown) {
+    act(() => {
+      this.listeners.get(type)?.(
+        new MessageEvent(type, { data: JSON.stringify(data) }),
+      );
+    });
+  }
+}
+
 export function renderAt(path: string) {
+  vi.stubGlobal("EventSource", FakeEventSource);
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   return { router, ...render(<RouterProvider router={router} />) };
+}
+
+export function live(): FakeEventSource {
+  const source = sources.at(-1);
+  if (!source) throw new Error("No EventSource was opened");
+  return source;
 }

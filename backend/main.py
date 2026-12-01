@@ -1,5 +1,6 @@
 """The UnderCover backend."""
 
+import asyncio
 from collections.abc import AsyncIterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from backend import db, events
 INSTRUCTIONS = Path(__file__).resolve().parent / "instructions.md"
 
 PAYOUT_LIMIT = db.read_json("company.json")["payout_approval_limit"]
+PING_SECONDS = 15
 
 app = FastAPI(title="UnderCover")
 
@@ -306,7 +308,7 @@ def sign_off(claim_id: str, sign_off: SignOffIn) -> dict[str, Any]:
     "/api/events", operation_id="stream_events", response_class=EventSourceResponse
 )
 async def stream_events(request: Request) -> AsyncIterable[ServerSentEvent]:
-    """Stream live changes to claims as Server-Sent Events."""
+    """Stream live changes to claims as Server-Sent Events, with a ping when idle."""
     bus = events.bus
     header = request.headers.get("last-event-id", "")
     last_id = int(header) if header.isdigit() else bus.last_id()
@@ -320,4 +322,7 @@ async def stream_events(request: Request) -> AsyncIterable[ServerSentEvent]:
         for event in missed:
             yield ServerSentEvent(event=event.type, data=event.data, id=str(event.id))
             last_id = event.id
-        await bus.wait_after(last_id)
+        try:
+            await asyncio.wait_for(bus.wait_after(last_id), PING_SECONDS)
+        except TimeoutError:
+            yield ServerSentEvent(event="ping", data={})

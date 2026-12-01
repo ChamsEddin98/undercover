@@ -126,11 +126,11 @@ Connects the dashboard to the event stream and adds sign-off.
 - A claim waiting for sign-off shows a sign-off control: choose a handler and sign off.
 - Playwright runs against its own fresh database, created by a `.mjs` script, and sets up states through the API (no model involved).
 
-- [ ] `npm run check:ts` and `npm run e2e` pass, with vitest tests for the live updates (`EventSource` stubbed)
-- [ ] E2E: the queue lists 25 claims, and a claim page shows its story
-- [ ] E2E: steps and a decision posted through the API appear on the open claim page, and the new state on the queue, without a reload
-- [ ] E2E: an approval over $1,000 shows "Waiting for sign-off"; signing off shows the payment and the handler's name
-- [ ] In the browser, after the backend is stopped and started again, the page reconnects and shows the latest state without a reload
+- [x] `npm run check:ts` and `npm run e2e` pass, with vitest tests for the live updates (`EventSource` stubbed)
+- [x] E2E: the queue lists 25 claims, and a claim page shows its story
+- [x] E2E: steps and a decision posted through the API appear on the open claim page, and the new state on the queue, without a reload
+- [x] E2E: an approval over $1,000 shows "Waiting for sign-off"; signing off shows the payment and the handler's name
+- [x] In the browser, after the backend is stopped and started again, the page reconnects and shows the latest state without a reload
 
 ## Phase 6: a real run and the handover
 

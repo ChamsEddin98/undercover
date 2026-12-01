@@ -1,6 +1,7 @@
 import Box from "@mui/material/Box";
 import LinearProgress from "@mui/material/LinearProgress";
 import Typography from "@mui/material/Typography";
+import { motion } from "motion/react";
 import type { Step } from "../api";
 import { Panel } from "../components";
 import { label, time } from "../format";
@@ -14,7 +15,12 @@ const KIND = {
 
 function StepRow({ step }: Readonly<{ step: Step }>) {
   return (
-    <Box component="li" sx={{ mb: 1.5, listStyle: "none" }}>
+    <motion.li
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.25, ease: "easeOut" }}
+      style={{ listStyle: "none", marginBottom: 12 }}
+    >
       <Typography variant="body2" color="text.secondary">
         {time(step.created_at)} · {KIND[step.kind]}{" "}
         {step.kind === "message" ? "the agent" : label(step.name)}
@@ -32,7 +38,7 @@ function StepRow({ step }: Readonly<{ step: Step }>) {
       >
         {step.content}
       </Typography>
-    </Box>
+    </motion.li>
   );
 }
 

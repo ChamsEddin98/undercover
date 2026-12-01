@@ -7,9 +7,12 @@ import TableContainer from "@mui/material/TableContainer";
 import TableHead from "@mui/material/TableHead";
 import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
-import { Link, useLoaderData } from "react-router";
+import { useState } from "react";
+import { Link, useLoaderData, useRevalidator } from "react-router";
 import type { ClaimRow, ClaimState } from "../api";
 import { DecisionChip, StateChip } from "../components";
+import { useLiveEvents } from "../live";
+import type { QueueData } from "../loaders";
 import { date, label, money } from "../format";
 import { fontMono, stateColor } from "../theme";
 
@@ -57,7 +60,19 @@ function Counts({ claims }: Readonly<{ claims: ClaimRow[] }>) {
 }
 
 export function QueuePage() {
-  const rows = useLoaderData<ClaimRow[]>();
+  const { loadedAt, claims: loaded } = useLoaderData<QueueData>();
+  const revalidator = useRevalidator();
+  const [updates, setUpdates] = useState<Record<string, ClaimRow>>({});
+  useLiveEvents(loadedAt, {
+    claim_updated: (claim) => {
+      setUpdates((current) => ({ ...current, [claim.claim_id]: claim }));
+    },
+    reload: () => {
+      setUpdates({});
+      void revalidator.revalidate();
+    },
+  });
+  const rows = loaded.map((claim) => updates[claim.claim_id] ?? claim);
   return (
     <>
       <Typography variant="h1" sx={{ mb: 3 }}>

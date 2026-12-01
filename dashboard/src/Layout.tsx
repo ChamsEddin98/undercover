@@ -1,13 +1,16 @@
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import type { ReactNode } from "react";
 import {
   NavLink,
   Outlet,
   isRouteErrorResponse,
   useRouteError,
 } from "react-router";
-import { fontAccent } from "./theme";
+import { LiveProvider } from "./LiveProvider";
+import { useLiveStatus } from "./live";
+import { brand, fontAccent } from "./theme";
 
 const navLink = {
   color: "text.secondary",
@@ -20,7 +23,29 @@ const navLink = {
   "&:focus-visible": { outline: "2px solid", outlineColor: "info.main" },
 };
 
-function Header() {
+function LiveStatus() {
+  const status = useLiveStatus();
+  const live = status === "live";
+  return (
+    <Stack
+      direction="row"
+      role="status"
+      sx={{ alignItems: "center", gap: 1, color: "text.secondary" }}
+    >
+      <Box
+        sx={{
+          width: 8,
+          height: 8,
+          borderRadius: "50%",
+          bgcolor: live ? brand.seaGreen : brand.marigold,
+        }}
+      />
+      {live ? "Live" : "Connecting"}
+    </Stack>
+  );
+}
+
+function Header({ children }: Readonly<{ children?: ReactNode }>) {
   return (
     <Stack
       component="header"
@@ -43,18 +68,23 @@ function Header() {
           Instructions
         </Box>
       </Stack>
+      {children}
     </Stack>
   );
 }
 
 export function Layout() {
   return (
-    <Box sx={{ maxWidth: 1200, mx: "auto", px: { xs: 2, md: 4 }, py: 4 }}>
-      <Header />
-      <Box component="main">
-        <Outlet />
+    <LiveProvider>
+      <Box sx={{ maxWidth: 1200, mx: "auto", px: { xs: 2, md: 4 }, py: 4 }}>
+        <Header>
+          <LiveStatus />
+        </Header>
+        <Box component="main">
+          <Outlet />
+        </Box>
       </Box>
-    </Box>
+    </LiveProvider>
   );
 }
 
@@ -68,6 +98,15 @@ export function ErrorPage() {
       <Header />
       <Typography variant="h1">Page not available</Typography>
       <Typography sx={{ mt: 1 }}>{message}</Typography>
+    </Box>
+  );
+}
+
+export function Loading() {
+  return (
+    <Box sx={{ maxWidth: 1200, mx: "auto", px: 4, py: 4 }}>
+      <Header />
+      <Typography color="text.secondary">Loading</Typography>
     </Box>
   );
 }
