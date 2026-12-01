@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
-from sqlalchemy import Connection, Table, insert, select, update
+from sqlalchemy import ColumnElement, Connection, Table, insert, select, update
 
 from backend import db, events
 
@@ -160,11 +160,28 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def set_state(conn: Connection, claim_id: str, **values: Any) -> None:
-    """Update a claim's columns."""
-    conn.execute(
-        update(db.claims).where(db.claims.c.claim_id == claim_id).values(**values)
+def move(
+    conn: Connection,
+    claim_id: str,
+    from_state: str,
+    *conditions: ColumnElement[bool],
+    **values: Any,
+) -> None:
+    """Update a claim only if it's still in from_state and meets the conditions.
+
+    The check and the write are one UPDATE, so two requests can't both pass.
+    """
+    result = conn.execute(
+        update(db.claims)
+        .where(
+            db.claims.c.claim_id == claim_id,
+            db.claims.c.state == from_state,
+            *conditions,
+        )
+        .values(**values)
     )
+    if result.rowcount == 0:
+        raise HTTPException(409, f"{claim_id} is no longer {from_state}")
 
 
 def publish_claim(claim_id: str) -> dict[str, Any]:
@@ -174,8 +191,15 @@ def publish_claim(claim_id: str) -> dict[str, Any]:
         return full_claim(conn, claim_id)
 
 
-def pay(conn: Connection, claim_id: str, amount: float, signed_off_by: str | None):
-    """Record the payment and mark the claim decided."""
+def pay(
+    conn: Connection,
+    claim_id: str,
+    from_state: str,
+    amount: float,
+    signed_off_by: str | None,
+) -> None:
+    """Mark the claim decided and record the payment."""
+    move(conn, claim_id, from_state, state="decided")
     conn.execute(
         insert(db.payments).values(
             claim_id=claim_id,
@@ -184,7 +208,6 @@ def pay(conn: Connection, claim_id: str, amount: float, signed_off_by: str | Non
             paid_at=now(),
         )
     )
-    set_state(conn, claim_id, state="decided")
 
 
 @app.post("/api/claims/{claim_id}/start", operation_id="start_claim")
@@ -194,7 +217,7 @@ def start_claim(claim_id: str) -> dict[str, Any]:
         claim = full_claim(conn, claim_id)
         if claim["state"] != "waiting":
             raise HTTPException(409, f"{claim_id} is {claim['state']}, not waiting")
-        set_state(conn, claim_id, state="in_progress")
+        move(conn, claim_id, "waiting", state="in_progress")
     return publish_claim(claim_id)
 
 
@@ -229,7 +252,14 @@ def record_decision(claim_id: str, decision: DecisionIn) -> dict[str, Any]:
             state = "awaiting_signoff"
         else:
             state = "in_progress"
-        set_state(conn, claim_id, **decision.model_dump(), state=state)
+        move(
+            conn,
+            claim_id,
+            "in_progress",
+            db.claims.c.decision.is_(None),
+            **decision.model_dump(),
+            state=state,
+        )
     return publish_claim(claim_id)
 
 
@@ -250,7 +280,7 @@ def pay_claim(claim_id: str, payment: PaymentIn) -> dict[str, Any]:
             )
         if abs(payment.amount - claim["payout"]) > 0.005:  # noqa: PLR2004
             raise HTTPException(409, f"The approved payout is {claim['payout']:.2f}")
-        pay(conn, claim_id, payment.amount, None)
+        pay(conn, claim_id, "in_progress", payment.amount, None)
     return publish_claim(claim_id)
 
 
@@ -268,7 +298,7 @@ def sign_off(claim_id: str, sign_off: SignOffIn) -> dict[str, Any]:
             raise HTTPException(404, f"{sign_off.handler_id} not found")
         if not handler.can_approve_over_limit:
             raise HTTPException(403, f"{handler.name} can't sign off this payout")
-        pay(conn, claim_id, claim["payout"], handler.name)
+        pay(conn, claim_id, "awaiting_signoff", claim["payout"], handler.name)
     return publish_claim(claim_id)
 
 

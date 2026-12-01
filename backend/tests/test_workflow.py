@@ -1,7 +1,8 @@
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import db, events
+from backend import db, events, main
 from backend.main import app
 
 client = TestClient(app)
@@ -154,3 +155,18 @@ def test_changes_are_published_in_order(started):
     ]
     assert [e.id for e in published] == [1, 2, 3, 4]
     assert published[1].data["claim_id"] == "CLM-1001"
+
+
+def test_a_stale_state_change_is_refused(started):
+    with db.engine().begin() as conn, pytest.raises(HTTPException) as refused:
+        main.move(conn, "CLM-1001", "waiting", state="in_progress")
+    assert refused.value.status_code == 409
+    decide("approve", 420)
+    with db.engine().begin() as conn, pytest.raises(HTTPException):
+        main.move(
+            conn,
+            "CLM-1001",
+            "in_progress",
+            db.claims.c.decision.is_(None),
+            decision="decline",
+        )
