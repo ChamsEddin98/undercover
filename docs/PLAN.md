@@ -111,11 +111,11 @@ Builds the dashboard on React Router and MUI.
 - **Claim:** the story, items, documents, policy, customer history, and the agent's decision with payout, reasons and section.
 - **Instructions:** the agent's instructions, read only.
 
-- [ ] `npm run check:ts` passes, with vitest tests for each page (fetch stubbed)
-- [ ] In the browser, the queue shows 25 claims and their states; each route opens on its own URL and on a reload
-- [ ] A claim page shows its story, items, documents and policy; a decided claim shows its decision, payout, reasons and section
-- [ ] The instructions page shows the instructions with no way to edit them
-- [ ] Every page is checked in light and dark mode
+- [x] `npm run check:ts` passes, with vitest tests for each page (fetch stubbed)
+- [x] In the browser, the queue shows 25 claims and their states; each route opens on its own URL and on a reload
+- [x] A claim page shows its story, items, documents and policy; a decided claim shows its decision, payout, reasons and section
+- [x] The instructions page shows the instructions with no way to edit them
+- [x] Every page is checked in light and dark mode
 
 ## Phase 5: live updates and sign-off
 

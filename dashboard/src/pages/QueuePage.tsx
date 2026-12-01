@@ -1,0 +1,118 @@
+import Box from "@mui/material/Box";
+import Paper from "@mui/material/Paper";
+import Table from "@mui/material/Table";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableContainer from "@mui/material/TableContainer";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import Typography from "@mui/material/Typography";
+import { Link, useLoaderData } from "react-router";
+import type { ClaimRow, ClaimState } from "../api";
+import { DecisionChip, StateChip } from "../components";
+import { date, label, money } from "../format";
+import { fontMono, stateColor } from "../theme";
+
+const STATES: ClaimState[] = [
+  "waiting",
+  "in_progress",
+  "awaiting_signoff",
+  "decided",
+];
+
+function Counts({ claims }: Readonly<{ claims: ClaimRow[] }>) {
+  return (
+    <Box
+      sx={{
+        display: "grid",
+        gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, 1fr)" },
+        gap: 2,
+        mb: 3,
+      }}
+    >
+      {STATES.map((state) => (
+        <Paper key={state} sx={{ p: 2.5 }}>
+          <Box
+            sx={{
+              width: 10,
+              height: 10,
+              borderRadius: "50%",
+              bgcolor: stateColor[state].bg,
+              mb: 1,
+            }}
+          />
+          <Typography
+            sx={{ fontFamily: fontMono, fontSize: "1.8rem" }}
+            aria-label={`${stateColor[state].label} count`}
+          >
+            {claims.filter((claim) => claim.state === state).length}
+          </Typography>
+          <Typography color="text.secondary">
+            {stateColor[state].label}
+          </Typography>
+        </Paper>
+      ))}
+    </Box>
+  );
+}
+
+export function QueuePage() {
+  const rows = useLoaderData<ClaimRow[]>();
+  return (
+    <>
+      <Typography variant="h1" sx={{ mb: 3 }}>
+        Claims queue
+      </Typography>
+      <Counts claims={rows} />
+      <TableContainer component={Paper}>
+        <Table aria-label="Claims">
+          <TableHead>
+            <TableRow>
+              <TableCell>Claim</TableCell>
+              <TableCell>Type</TableCell>
+              <TableCell>Summary</TableCell>
+              <TableCell>Submitted</TableCell>
+              <TableCell align="right">Claimed</TableCell>
+              <TableCell>State</TableCell>
+              <TableCell>Decision</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {rows.map((claim) => (
+              <TableRow key={claim.claim_id} hover>
+                <TableCell sx={{ fontFamily: fontMono, whiteSpace: "nowrap" }}>
+                  <Box
+                    component={Link}
+                    to={`/claims/${claim.claim_id}`}
+                    sx={{ color: "info.main", fontWeight: 600 }}
+                  >
+                    {claim.claim_id}
+                  </Box>
+                </TableCell>
+                <TableCell>{label(claim.claim_type)}</TableCell>
+                <TableCell>{claim.summary}</TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>
+                  {date(claim.submitted_on)}
+                </TableCell>
+                <TableCell align="right" sx={{ fontFamily: fontMono }}>
+                  {money(claim.amount_claimed)}
+                </TableCell>
+                <TableCell>
+                  <StateChip state={claim.state} />
+                </TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>
+                  {claim.decision && <DecisionChip decision={claim.decision} />}
+                  {claim.decision === "approve" && claim.payout !== null && (
+                    <Box component="span" sx={{ fontFamily: fontMono, ml: 1 }}>
+                      {money(claim.payout)}
+                    </Box>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </>
+  );
+}

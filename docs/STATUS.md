@@ -8,7 +8,7 @@ The claims pilot is being built from `docs/PLAN.md`.
 - The claim workflow: start, steps, decisions, payment and sign-off. A payout over $1,000 waits in `awaiting_signoff`, and `pay_claim` refuses it until a handler signs off, which releases the payment
 - Live events at `GET /api/events` (Server-Sent Events), with numbered ids so a reconnecting client gets what it missed
 - `agent/`: the UnderCover Agent, `create_agent` with six tools that reach the backend's API only: `get_claim`, `get_policy`, `get_customer`, `get_policy_wording`, `record_decision` and `pay_claim`. The tools are bound to the one claim being worked, so the model names no ids. It fetches its instructions from the API, and a callback posts each tool call, tool result and message to the claim as it happens. Refusals from the backend go back to the model as text
-- `dashboard/`: one page that shows whether the backend is up
+- `dashboard/`: React Router routes `/` (the queue with counts for each state), `/claims/:claimId` (the claim in full: story, items, documents, policy, customer history, the agent's steps and its decision) and `/instructions` (read only), on MUI themed from `docs/BRAND.md`, in light and dark mode from the system setting
 - `e2e/`: one test of that page
 
 ## Running it

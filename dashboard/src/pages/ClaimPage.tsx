@@ -1,0 +1,206 @@
+import Box from "@mui/material/Box";
+import Stack from "@mui/material/Stack";
+import Table from "@mui/material/Table";
+import TableBody from "@mui/material/TableBody";
+import TableCell from "@mui/material/TableCell";
+import TableHead from "@mui/material/TableHead";
+import TableRow from "@mui/material/TableRow";
+import Typography from "@mui/material/Typography";
+import { Link, useLoaderData } from "react-router";
+import type { Claim, Customer, Policy } from "../api";
+import { DecisionChip, Panel, StateChip } from "../components";
+import { date, label, money } from "../format";
+import type { ClaimData } from "../loaders";
+import { fontAccent, fontMono } from "../theme";
+import { Steps } from "./Steps";
+
+function Fact({ name, value }: Readonly<{ name: string; value: string }>) {
+  return (
+    <Box sx={{ mb: 1.5 }}>
+      <Typography variant="body2" color="text.secondary">
+        {name}
+      </Typography>
+      <Typography>{value}</Typography>
+    </Box>
+  );
+}
+
+function DecisionPanel({ claim }: Readonly<{ claim: Claim }>) {
+  if (!claim.decision) {
+    return (
+      <Panel title="Decision">
+        <Typography color="text.secondary">
+          {claim.state === "waiting"
+            ? "The agent hasn't worked this claim yet."
+            : "The agent is working on this claim."}
+        </Typography>
+      </Panel>
+    );
+  }
+  return (
+    <Panel title="Decision">
+      <Stack direction="row" sx={{ alignItems: "center", gap: 2, mb: 2 }}>
+        <DecisionChip decision={claim.decision} />
+        {claim.decision === "approve" && claim.payout !== null && (
+          <Typography sx={{ fontFamily: fontMono, fontSize: "1.4rem" }}>
+            {money(claim.payout)}
+          </Typography>
+        )}
+      </Stack>
+      <Typography sx={{ fontFamily: fontAccent, fontSize: "1.2rem", mb: 1 }}>
+        {claim.reason}
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        Policy section: {claim.policy_section}
+      </Typography>
+      {claim.payment && (
+        <Typography sx={{ mt: 2 }}>
+          Paid {money(claim.payment.amount)} on {date(claim.payment.paid_at)}
+          {claim.payment.signed_off_by &&
+            `, signed off by ${claim.payment.signed_off_by}`}
+        </Typography>
+      )}
+    </Panel>
+  );
+}
+
+function ItemsPanel({ claim }: Readonly<{ claim: Claim }>) {
+  return (
+    <Panel title="Items claimed">
+      <Table size="small" aria-label="Items claimed">
+        <TableHead>
+          <TableRow>
+            <TableCell>Item</TableCell>
+            <TableCell>Category</TableCell>
+            <TableCell align="right">Amount</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {claim.items.map((item) => (
+            <TableRow key={item.description}>
+              <TableCell>{item.description}</TableCell>
+              <TableCell>{label(item.category)}</TableCell>
+              <TableCell align="right" sx={{ fontFamily: fontMono }}>
+                {money(item.amount)}
+              </TableCell>
+            </TableRow>
+          ))}
+          <TableRow>
+            <TableCell colSpan={2} sx={{ fontWeight: 600 }}>
+              Total claimed
+            </TableCell>
+            <TableCell align="right" sx={{ fontFamily: fontMono }}>
+              {money(claim.amount_claimed)}
+            </TableCell>
+          </TableRow>
+        </TableBody>
+      </Table>
+    </Panel>
+  );
+}
+
+function DocumentsPanel({ claim }: Readonly<{ claim: Claim }>) {
+  return (
+    <Panel title="Documents">
+      <Stack sx={{ gap: 2 }}>
+        {claim.documents.map((document) => (
+          <Box key={document.name}>
+            <Typography variant="h3">{document.name}</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>
+              {label(document.type)}
+            </Typography>
+            <Typography variant="body2">{document.content}</Typography>
+          </Box>
+        ))}
+      </Stack>
+    </Panel>
+  );
+}
+
+function PolicyPanel({ policy }: Readonly<{ policy: Policy }>) {
+  const addOns = policy.add_on_details.map((addOn) => addOn.name).join(", ");
+  return (
+    <Panel title="Policy">
+      <Fact name="Policy" value={policy.policy_id} />
+      <Fact name="Plan" value={policy.plan_details.name} />
+      <Fact name="Add-ons" value={addOns || "None"} />
+      <Fact name="Purchased" value={date(policy.purchased_on)} />
+      <Fact
+        name="Trip"
+        value={`${policy.trip.destination}, ${date(policy.trip.departs_on)} to ${date(policy.trip.returns_on)}`}
+      />
+      <Fact name="Trip cost" value={money(policy.trip.trip_cost)} />
+      <Fact name="Travelers" value={policy.travelers.join(", ")} />
+    </Panel>
+  );
+}
+
+function CustomerPanel({ customer }: Readonly<{ customer: Customer }>) {
+  return (
+    <Panel title="Customer">
+      <Fact name="Name" value={customer.name} />
+      <Fact name="Customer since" value={date(customer.customer_since)} />
+      <Typography variant="body2" color="text.secondary">
+        Earlier claims
+      </Typography>
+      {customer.previous_claims.length === 0 && <Typography>None</Typography>}
+      {customer.previous_claims.map((earlier) => (
+        <Box key={earlier.claim_id} sx={{ mt: 1 }}>
+          <Typography variant="body2" sx={{ fontFamily: fontMono }}>
+            {earlier.claim_id}, {date(earlier.filed_on)}
+          </Typography>
+          <Typography variant="body2">
+            {earlier.summary}. {label(earlier.outcome)}
+            {earlier.amount_paid > 0 && `, ${money(earlier.amount_paid)}`}
+          </Typography>
+        </Box>
+      ))}
+    </Panel>
+  );
+}
+
+export function ClaimPage() {
+  const { claim, policy, customer } = useLoaderData<ClaimData>();
+  return (
+    <>
+      <Box component={Link} to="/" sx={{ color: "info.main" }}>
+        Back to the queue
+      </Box>
+      <Stack
+        direction="row"
+        sx={{ alignItems: "center", gap: 2, mt: 2, mb: 1, flexWrap: "wrap" }}
+      >
+        <Typography variant="h1" sx={{ fontFamily: fontMono }}>
+          {claim.claim_id}
+        </Typography>
+        <StateChip state={claim.state} />
+      </Stack>
+      <Typography sx={{ mb: 3 }} color="text.secondary">
+        {label(claim.claim_type)} in {claim.incident_location} on{" "}
+        {date(claim.incident_date)}, submitted {date(claim.submitted_on)}
+      </Typography>
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", md: "2fr 1fr" },
+          gap: 3,
+          alignItems: "start",
+        }}
+      >
+        <Stack sx={{ gap: 3 }}>
+          <DecisionPanel claim={claim} />
+          <Panel title="The customer's story">
+            <Typography>{claim.story}</Typography>
+          </Panel>
+          <ItemsPanel claim={claim} />
+          <DocumentsPanel claim={claim} />
+        </Stack>
+        <Stack sx={{ gap: 3 }}>
+          <Steps steps={claim.steps} working={claim.state === "in_progress"} />
+          <PolicyPanel policy={policy} />
+          <CustomerPanel customer={customer} />
+        </Stack>
+      </Box>
+    </>
+  );
+}
