@@ -71,6 +71,10 @@ export const theme = createTheme({
       defaultProps: { elevation: 0 },
     },
     MuiChip: { styleOverrides: { root: { fontWeight: 600 } } },
+    MuiButton: {
+      defaultProps: { disableElevation: true },
+      styleOverrides: { root: { textTransform: "none", fontWeight: 600 } },
+    },
   },
 });
 

@@ -134,9 +134,9 @@ Connects the dashboard to the event stream and adds sign-off.
 
 ## Phase 6: a real run and the handover
 
-- [ ] With `npm run dev` running and the real model, `uv run -m agent` on three claims, including one that approves over $1,000, records sensible decisions; the steps appear live in the browser and the over-limit claim waits for sign-off
-- [ ] `docs/STATUS.md` and `docs/TECH_STACK.md` say what's built, the libraries used and how to run it
-- [ ] `npm run check` passes in full
+- [x] With `npm run dev` running and the real model, `uv run -m agent` on three claims, including one that approves over $1,000, records sensible decisions; the steps appear live in the browser and the over-limit claim waits for sign-off
+- [x] `docs/STATUS.md` and `docs/TECH_STACK.md` say what's built, the libraries used and how to run it
+- [x] `npm run check` passes in full
 
 ## Not in this plan
 
