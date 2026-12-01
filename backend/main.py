@@ -1,16 +1,44 @@
 """The UnderCover backend."""
 
+from collections.abc import AsyncIterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
-from sqlalchemy import Connection, Table, select
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, Field
+from sqlalchemy import Connection, Table, insert, select, update
 
-from backend import db
+from backend import db, events
 
 INSTRUCTIONS = Path(__file__).resolve().parent / "instructions.md"
 
+PAYOUT_LIMIT = db.read_json("company.json")["payout_approval_limit"]
+
 app = FastAPI(title="UnderCover")
+
+
+class StepIn(BaseModel):
+    kind: Literal["tool_call", "tool_result", "message"]
+    name: str
+    content: str
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approve", "decline", "refer"]
+    payout: float = Field(ge=0)
+    reason: str = Field(min_length=1)
+    policy_section: str = Field(min_length=1)
+
+
+class PaymentIn(BaseModel):
+    amount: float = Field(gt=0)
+
+
+class SignOffIn(BaseModel):
+    handler_id: str
+
 
 CLAIM_ROW = [
     db.claims.c.claim_id,
@@ -125,3 +153,141 @@ def list_handlers() -> list[dict[str, Any]]:
             select(db.handlers).order_by(db.handlers.c.handler_id)
         ).all()
     return [dict(row._mapping) for row in rows]
+
+
+def now() -> str:
+    """Return the current time in UTC as ISO 8601."""
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def set_state(conn: Connection, claim_id: str, **values: Any) -> None:
+    """Update a claim's columns."""
+    conn.execute(
+        update(db.claims).where(db.claims.c.claim_id == claim_id).values(**values)
+    )
+
+
+def publish_claim(claim_id: str) -> dict[str, Any]:
+    """Tell the dashboard a claim changed, and return the claim in full."""
+    with db.engine().connect() as conn:
+        events.bus.publish("claim_updated", claim_row(conn, claim_id))
+        return full_claim(conn, claim_id)
+
+
+def pay(conn: Connection, claim_id: str, amount: float, signed_off_by: str | None):
+    """Record the payment and mark the claim decided."""
+    conn.execute(
+        insert(db.payments).values(
+            claim_id=claim_id,
+            amount=amount,
+            signed_off_by=signed_off_by,
+            paid_at=now(),
+        )
+    )
+    set_state(conn, claim_id, state="decided")
+
+
+@app.post("/api/claims/{claim_id}/start", operation_id="start_claim")
+def start_claim(claim_id: str) -> dict[str, Any]:
+    """Mark a waiting claim as in progress, before the agent works it."""
+    with db.engine().begin() as conn:
+        claim = full_claim(conn, claim_id)
+        if claim["state"] != "waiting":
+            raise HTTPException(409, f"{claim_id} is {claim['state']}, not waiting")
+        set_state(conn, claim_id, state="in_progress")
+    return publish_claim(claim_id)
+
+
+@app.post("/api/claims/{claim_id}/steps", operation_id="record_step")
+def record_step(claim_id: str, step: StepIn) -> dict[str, Any]:
+    """Record one step the agent took on a claim."""
+    with db.engine().begin() as conn:
+        full_claim(conn, claim_id)
+        values = {**step.model_dump(), "claim_id": claim_id, "created_at": now()}
+        step_id = conn.execute(
+            insert(db.steps).values(**values).returning(db.steps.c.step_id)
+        ).scalar_one()
+    saved = {**values, "step_id": step_id}
+    events.bus.publish("step_added", saved)
+    return saved
+
+
+@app.post("/api/claims/{claim_id}/decision", operation_id="record_decision")
+def record_decision(claim_id: str, decision: DecisionIn) -> dict[str, Any]:
+    """Record the decision on a claim: approve with a payout, decline or refer."""
+    if decision.decision != "approve" and decision.payout != 0:
+        raise HTTPException(422, "Only an approval carries a payout")
+    if decision.decision == "approve" and decision.payout == 0:
+        raise HTTPException(422, "An approval carries a payout")
+    with db.engine().begin() as conn:
+        claim = full_claim(conn, claim_id)
+        if claim["state"] != "in_progress" or claim["decision"]:
+            raise HTTPException(409, f"{claim_id} is not open for a decision")
+        if decision.decision != "approve":
+            state = "decided"
+        elif decision.payout > PAYOUT_LIMIT:
+            state = "awaiting_signoff"
+        else:
+            state = "in_progress"
+        set_state(conn, claim_id, **decision.model_dump(), state=state)
+    return publish_claim(claim_id)
+
+
+@app.post("/api/claims/{claim_id}/payment", operation_id="pay_claim")
+def pay_claim(claim_id: str, payment: PaymentIn) -> dict[str, Any]:
+    """Pay an approved claim its payout; over the limit, a handler pays on sign-off."""
+    with db.engine().begin() as conn:
+        claim = full_claim(conn, claim_id)
+        if claim["decision"] != "approve":
+            raise HTTPException(409, f"{claim_id} is not approved")
+        if claim["payment"]:
+            raise HTTPException(409, f"{claim_id} is already paid")
+        if claim["payout"] > PAYOUT_LIMIT:
+            raise HTTPException(
+                403,
+                f"A payout over ${PAYOUT_LIMIT:,.2f} needs a handler's sign-off. "
+                "The payment is released when a handler signs off.",
+            )
+        if abs(payment.amount - claim["payout"]) > 0.005:  # noqa: PLR2004
+            raise HTTPException(409, f"The approved payout is {claim['payout']:.2f}")
+        pay(conn, claim_id, payment.amount, None)
+    return publish_claim(claim_id)
+
+
+@app.post("/api/claims/{claim_id}/sign-off", operation_id="sign_off")
+def sign_off(claim_id: str, sign_off: SignOffIn) -> dict[str, Any]:
+    """Sign off a payout over the limit as a handler, which releases the payment."""
+    with db.engine().begin() as conn:
+        claim = full_claim(conn, claim_id)
+        if claim["state"] != "awaiting_signoff":
+            raise HTTPException(409, f"{claim_id} is not waiting for sign-off")
+        handler = conn.execute(
+            select(db.handlers).where(db.handlers.c.handler_id == sign_off.handler_id)
+        ).first()
+        if handler is None:
+            raise HTTPException(404, f"{sign_off.handler_id} not found")
+        if not handler.can_approve_over_limit:
+            raise HTTPException(403, f"{handler.name} can't sign off this payout")
+        pay(conn, claim_id, claim["payout"], handler.name)
+    return publish_claim(claim_id)
+
+
+@app.get(
+    "/api/events", operation_id="stream_events", response_class=EventSourceResponse
+)
+async def stream_events(request: Request) -> AsyncIterable[ServerSentEvent]:
+    """Stream live changes to claims as Server-Sent Events."""
+    bus = events.bus
+    header = request.headers.get("last-event-id", "")
+    last_id = int(header) if header.isdigit() else bus.last_id()
+    yield ServerSentEvent(comment="connected", retry=2000)
+    while True:
+        missed = bus.since(last_id)
+        if missed is None:
+            last_id = bus.last_id()
+            yield ServerSentEvent(event="reload", data={}, id=str(last_id))
+            continue
+        for event in missed:
+            yield ServerSentEvent(event=event.type, data=event.data, id=str(event.id))
+            last_id = event.id
+        await bus.wait_after(last_id)

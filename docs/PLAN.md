@@ -75,16 +75,16 @@ Builds the SQLAlchemy Core tables, filling the database from `data/`, and the re
 
 Adds the write operations, the state changes, the sign-off rule and the event stream.
 
-- [ ] `uv run pytest backend` passes
-- [ ] `start_claim` moves a claim to `in_progress`; steps are stored in order and returned with the claim
-- [ ] A decline or referral moves the claim to `decided`
-- [ ] Approving with a payout of $1,000 or less, then paying that amount, moves it to `decided` with the payment recorded
-- [ ] Approving with a payout over $1,000 moves it to `awaiting_signoff`, and `pay_claim` is refused (403) with the claim unchanged
-- [ ] After `sign_off` by a handler, the payment is recorded with the handler's name and the claim is `decided`
-- [ ] Paying a declined claim, paying a different amount or paying twice is refused
-- [ ] A decision with a payout on a decline, or a missing reason or section, is refused (422)
-- [ ] A client reading `/api/events` receives `claim_updated` and `step_added` events, in order, with increasing ids, for each of the changes above
-- [ ] A client that reconnects with `Last-Event-ID` receives exactly the events it missed; one whose id is older than the buffer receives a `reload` event
+- [x] `uv run pytest backend` passes
+- [x] `start_claim` moves a claim to `in_progress`; steps are stored in order and returned with the claim
+- [x] A decline or referral moves the claim to `decided`
+- [x] Approving with a payout of $1,000 or less, then paying that amount, moves it to `decided` with the payment recorded
+- [x] Approving with a payout over $1,000 moves it to `awaiting_signoff`, and `pay_claim` is refused (403) with the claim unchanged
+- [x] After `sign_off` by a handler, the payment is recorded with the handler's name and the claim is `decided`
+- [x] Paying a declined claim, paying a different amount or paying twice is refused
+- [x] A decision with a payout on a decline, or a missing reason or section, is refused (422)
+- [x] A client reading `/api/events` receives `claim_updated` and `step_added` events, in order, with increasing ids, for each of the changes above
+- [x] A client that reconnects with `Last-Event-ID` receives exactly the events it missed; one whose id is older than the buffer receives a `reload` event
 
 ## Phase 3: the UnderCover Agent
 
