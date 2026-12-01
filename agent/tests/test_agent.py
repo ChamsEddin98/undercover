@@ -35,7 +35,6 @@ def calls(*tool_calls: tuple[str, dict]) -> AIMessage:
 
 def decision(payout: float) -> dict:
     return {
-        "claim_id": "CLM-1001",
         "decision": "approve",
         "payout": payout,
         "reason": "The delay is covered.",
@@ -50,14 +49,14 @@ def test_backend(monkeypatch):
 
 def test_run_decides_and_pays_a_claim():
     llm = stub(
-        calls(("get_claim", {"claim_id": "CLM-1001"})),
+        calls(("get_claim", {})),
         calls(
-            ("get_policy", {"policy_id": "POL-2001"}),
-            ("get_customer", {"customer_id": "CUS-3001"}),
+            ("get_policy", {}),
+            ("get_customer", {}),
             ("get_policy_wording", {}),
         ),
         calls(("record_decision", decision(420))),
-        calls(("pay_claim", {"claim_id": "CLM-1001", "amount": 420})),
+        calls(("pay_claim", {"amount": 420})),
         AIMessage(content="Approved, $420.00."),
     )
     assert main.run("CLM-1001", "thread-1", llm) == "Approved, $420.00."
@@ -74,7 +73,7 @@ def test_run_decides_and_pays_a_claim():
 def test_the_agent_cannot_pay_over_the_limit():
     llm = stub(
         calls(("record_decision", decision(1500))),
-        calls(("pay_claim", {"claim_id": "CLM-1001", "amount": 1500})),
+        calls(("pay_claim", {"amount": 1500})),
         AIMessage(content="Approved, $1,500.00, waiting for sign-off."),
     )
     main.run("CLM-1001", "thread-1", llm)
@@ -86,10 +85,15 @@ def test_the_agent_cannot_pay_over_the_limit():
     assert "sign-off" in refusal["content"]
 
 
-def test_get_claim_leaves_out_steps():
-    result = main.get_claim.invoke({"claim_id": "CLM-1001"})
-    assert '"story"' in result
-    assert '"steps"' not in result
+def test_tools_are_bound_to_one_claim():
+    tools = {tool.name: tool for tool in main.tools_for("CLM-1001")}
+    for tool in tools.values():
+        assert "claim_id" not in tool.args
+    claim = tools["get_claim"].invoke({})
+    assert '"story"' in claim
+    assert '"steps"' not in claim
+    assert '"POL-2001"' in tools["get_policy"].invoke({})
+    assert '"CUS-3001"' in tools["get_customer"].invoke({})
 
 
 def test_waiting_claims():

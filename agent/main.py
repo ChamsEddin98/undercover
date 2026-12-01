@@ -11,7 +11,7 @@ from langchain.agents import create_agent
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import LLMResult
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
@@ -38,64 +38,66 @@ def call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
     return response.text
 
 
-@tool
-def get_claim(claim_id: str) -> str:
-    """Get a claim: the customer's story, the items claimed and the documents."""
+def tools_for(claim_id: str) -> list[BaseTool]:
+    """Return the agent's tools, bound to the one claim it is working.
+
+    The model names no ids: the policy and customer come from the claim's own
+    record, so text inside a claim can't steer the agent to another claim.
+    """
     claim = json.loads(call("GET", f"/api/claims/{claim_id}"))
-    return json.dumps({k: v for k, v in claim.items() if k not in ("steps", "payment")})
 
+    @tool
+    def get_claim() -> str:
+        """Get the claim: the customer's story, the items claimed and the documents."""
+        return json.dumps(
+            {k: v for k, v in claim.items() if k not in ("steps", "payment")}
+        )
 
-@tool
-def get_policy(policy_id: str) -> str:
-    """Get a policy with its plan's limits, its add-ons, its trip and its travelers."""
-    return call("GET", f"/api/policies/{policy_id}")
+    @tool
+    def get_policy() -> str:
+        """Get the claim's policy: its plan's limits, add-ons, trip and travelers."""
+        return call("GET", f"/api/policies/{claim['policy_id']}")
 
+    @tool
+    def get_customer() -> str:
+        """Get the customer who made the claim, with their earlier claims."""
+        return call("GET", f"/api/customers/{claim['customer_id']}")
 
-@tool
-def get_customer(customer_id: str) -> str:
-    """Get a customer with their earlier claims."""
-    return call("GET", f"/api/customers/{customer_id}")
+    @tool
+    def get_policy_wording() -> str:
+        """Get the policy wording, the contract that decides every claim."""
+        return json.loads(call("GET", "/api/policy-wording"))["text"]
 
+    @tool
+    def record_decision(
+        decision: Literal["approve", "decline", "refer"],
+        payout: float,
+        reason: str,
+        policy_section: str,
+    ) -> str:
+        """Record the decision on the claim, with the payout (0 unless approved), the
+        reason in two or three sentences and the policy section it relies on."""
+        body = {
+            "decision": decision,
+            "payout": payout,
+            "reason": reason,
+            "policy_section": policy_section,
+        }
+        return call("POST", f"/api/claims/{claim_id}/decision", body)
 
-@tool
-def get_policy_wording() -> str:
-    """Get the policy wording, the contract that decides every claim."""
-    return json.loads(call("GET", "/api/policy-wording"))["text"]
+    @tool
+    def pay_claim(amount: float) -> str:
+        """Pay the approved claim its payout."""
+        return call("POST", f"/api/claims/{claim_id}/payment", {"amount": amount})
 
-
-@tool
-def record_decision(
-    claim_id: str,
-    decision: Literal["approve", "decline", "refer"],
-    payout: float,
-    reason: str,
-    policy_section: str,
-) -> str:
-    """Record the decision on a claim, with the payout (0 unless approved), the
-    reason in two or three sentences and the policy section it relies on."""
-    body = {
-        "decision": decision,
-        "payout": payout,
-        "reason": reason,
-        "policy_section": policy_section,
-    }
-    return call("POST", f"/api/claims/{claim_id}/decision", body)
-
-
-@tool
-def pay_claim(claim_id: str, amount: float) -> str:
-    """Pay an approved claim its payout."""
-    return call("POST", f"/api/claims/{claim_id}/payment", {"amount": amount})
-
-
-TOOLS = [
-    get_claim,
-    get_policy,
-    get_customer,
-    get_policy_wording,
-    record_decision,
-    pay_claim,
-]
+    return [
+        get_claim,
+        get_policy,
+        get_customer,
+        get_policy_wording,
+        record_decision,
+        pay_claim,
+    ]
 
 
 class StepRecorder(BaseCallbackHandler):
@@ -151,7 +153,7 @@ def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
         instructions = client.get("/api/instructions").raise_for_status().json()
         client.post(f"/api/claims/{claim_id}/start").raise_for_status()
     agent = create_agent(
-        llm or model(), tools=TOOLS, system_prompt=instructions["text"]
+        llm or model(), tools=tools_for(claim_id), system_prompt=instructions["text"]
     )
     result = agent.invoke(
         {"messages": [{"role": "user", "content": f"Please decide claim {claim_id}."}]},
