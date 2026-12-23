@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,8 @@ def test_run_decides_and_pays_a_claim():
     assert ("tool_result", "get_policy_wording") in steps
     assert steps[-1] == ("message", "agent")
     assert claim["steps"][-1]["content"] == "Approved, $420.00."
+    pay_call = next(s for s in claim["steps"] if s["name"] == "pay_claim")
+    assert json.loads(pay_call["content"]) == {"amount": 420}
 
 
 def test_the_agent_cannot_pay_over_the_limit():

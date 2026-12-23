@@ -2,7 +2,7 @@
 
 - `backend/`: FastAPI and SQLite, with queries in SQLAlchemy Core. Live updates go to the dashboard as Server-Sent Events, with FastAPI's built-in `EventSourceResponse`. Every API operation has an `operation_id`, a one-line docstring and no optional inputs. Paying a claim is a separate operation that takes the amount.
 - `agent/`: LangChain's `create_agent` on OpenRouter, with one entry point that takes a claim id and a thread id. It reaches claims and its instructions only through the backend's API. It uses `openai/gpt-6-luna` with low reasoning effort by default, or the model in the environment variable `MODEL_NAME` if set, such as `openrouter/free`.
-- `dashboard/`: React, Vite and TypeScript, with React Router (data routers), MUI themed from `docs/BRAND.md`, and Motion for animation.
+- `dashboard/`: React, Vite and TypeScript, with React Router (data routers), MUI themed from `docs/BRAND.md`, Motion for animation, and react-markdown (with remark-gfm) to show Markdown as formatted text.
 - `e2e/`: Playwright tests.
 - `data/`: the business data the backend starts from. The agent never sees `data/evals/`, which holds the answer key.
 

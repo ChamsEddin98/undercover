@@ -1,6 +1,7 @@
 import Typography from "@mui/material/Typography";
 import { useLoaderData } from "react-router";
 import { Panel } from "../components";
+import { Markdown } from "../Markdown";
 
 export function InstructionsPage() {
   const text = useLoaderData<string>();
@@ -13,13 +14,7 @@ export function InstructionsPage() {
         Read only. The agent fetches these from the backend for every claim.
       </Typography>
       <Panel>
-        <Typography
-          component="pre"
-          aria-label="Instructions"
-          sx={{ whiteSpace: "pre-wrap", fontFamily: "inherit", m: 0 }}
-        >
-          {text}
-        </Typography>
+        <Markdown text={text} label="Instructions" />
       </Panel>
     </>
   );

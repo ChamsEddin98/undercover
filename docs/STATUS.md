@@ -10,16 +10,25 @@ The claims pilot is built, as planned in `docs/PLAN.md`.
   - The payment rule: an approval over $1,000 waits in `awaiting_signoff`, and `pay_claim` refuses it whatever the agent does. A handler's sign-off releases the payment and records their name.
   - Live events at `GET /api/events` (Server-Sent Events). Events have numbered ids that keep rising across restarts, so a reconnecting client gets what it missed, or a `reload` when the gap is too old. An idle stream gets a `ping` every 15 seconds.
 - `agent/`: the UnderCover Agent, `create_agent` with six tools bound to the one claim it is working, so the model names no ids: `get_claim`, `get_policy`, `get_customer`, `get_policy_wording`, `record_decision` and `pay_claim`. It fetches its instructions from the API and works from the policy wording alone. A callback posts each tool call, tool result and message to the claim as it happens. Refusals from the backend go back to the model as text.
-- `dashboard/`: React Router routes `/` (the queue with counts for each state), `/claims/:claimId` (the claim in full: story, items, documents, policy, customer history, the agent's steps and its decision, and a sign-off form when a payout waits for one) and `/instructions` (read only). MUI themed from `docs/BRAND.md`, in light and dark mode from the system setting.
+- `dashboard/`: React Router routes `/` (the queue with counts for each state), `/claims/:claimId` (the claim in full: story, items, documents, policy, customer history, the agent's steps and its decision, and a sign-off form when a payout waits for one) and `/instructions` (read only). MUI themed from `docs/BRAND.md`, in light and dark mode from the system setting. The instructions show as formatted Markdown. Each of the agent's steps is a card that folds, coloured by kind (the agent's words, a tool call, a result, a refusal), with JSON shown as a coloured tree whose objects fold.
   - Live updates: one `EventSource` for the dashboard. The queue and the claim page update as claims change and steps arrive, and steps animate in with Motion. Pages replay events that arrived while they loaded. If the stream drops, the browser catches up through `Last-Event-ID`; if it goes quiet or the browser gives up, the dashboard reconnects and reloads what it shows. The header shows whether the connection is live.
 - `e2e/`: Playwright tests on their own backend (port 8001, fresh database `e2e/e2e.db`) and dashboard (port 5174), so they never touch `npm run dev`.
 
 ## Running it
 
-- `npm run dev` starts the backend on port 8000 and the dashboard on http://localhost:5173.
-- `uv run -m agent CLM-1001` works one claim; `uv run -m agent` works every waiting claim in turn. The backend must be running.
-- The database is `undercover.db` at the repo root, or the file in `UNDERCOVER_DB`. Delete it to start again from `data/`.
-- `npm run check` runs every check.
+Run each command from the repo root.
+
+| To | Run | Notes |
+|---|---|---|
+| Start the backend and the dashboard together | `npm run dev` | Backend on http://127.0.0.1:8000, dashboard on http://localhost:5173. Stop both with Ctrl+C |
+| Start only the backend | `npm run dev:backend` | Port 8000; reloads when `backend/` changes |
+| Start only the dashboard | `npm run dev:dashboard` | Port 5173; it needs the backend for its data |
+| Work one claim with the agent | `uv run -m agent CLM-1005` | In a second terminal, with the backend running. Open the claim's page to watch its steps arrive |
+| Work every waiting claim | `uv run -m agent` | One claim after another. Each run calls the model in `MODEL_NAME` (default `openai/gpt-6-luna`); `openrouter/free` costs nothing |
+| Put every claim back in the queue | `uv run -m backend.reset` | Refills the database from `data/`, so decisions, steps and payments are gone. Works while the backend runs; reload the dashboard afterwards |
+| Run every check | `npm run check` | Python, TypeScript and the end-to-end tests |
+
+The database is `undercover.db` at the repo root, or the file in `UNDERCOVER_DB`. Deleting it also starts again from `data/`, the next time the backend starts.
 
 ## Known limits
 

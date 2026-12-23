@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   claim,
@@ -110,6 +110,76 @@ it("shows the instructions read only", async () => {
   const text = await screen.findByLabelText("Instructions");
   expect(text.textContent).toBe("You are the UnderCover Agent.");
   expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("shows the instructions' Markdown as formatted text", async () => {
+  stubApi({
+    "/api/instructions": {
+      text: "# UnderCover Agent\n\n## Deciding\n\n1. Read the **claim**.\n\n<b>raw</b>",
+    },
+  });
+  renderAt("/instructions");
+  expect(
+    await screen.findByRole("heading", { name: "UnderCover Agent" }),
+  ).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Deciding" })).toBeDefined();
+  expect(screen.getByRole("listitem").textContent).toBe("Read the claim.");
+  expect(screen.getByText("claim").tagName).toBe("STRONG");
+  expect(document.querySelector("b")).toBeNull();
+  expect(screen.queryByText(/#/)).toBeNull();
+});
+
+function stepOf(
+  step_id: number,
+  kind: "tool_call" | "tool_result" | "message",
+  name: string,
+  content: string,
+) {
+  return {
+    step_id,
+    claim_id: "CLM-1001",
+    kind,
+    name,
+    content,
+    created_at: "2026-12-01T10:00:00+00:00",
+  };
+}
+
+it("shows each step folded, coloured by kind, with JSON as a tree", async () => {
+  claimApi({
+    state: "decided",
+    steps: [
+      stepOf(1, "tool_call", "get_policy", "{}"),
+      stepOf(
+        2,
+        "tool_result",
+        "get_policy",
+        '{"plan":"premium","limits":{"baggage":500,"active":true,"note":null}}',
+      ),
+      stepOf(3, "message", "agent", "The bag came **late**."),
+      stepOf(4, "tool_result", "pay_claim", "Refused (403): needs sign-off"),
+    ],
+  });
+  renderAt("/claims/CLM-1001");
+  const steps = await screen.findByRole("list", { name: "Agent steps" });
+  const list = within(steps);
+
+  expect(list.getByText("No arguments")).toBeDefined();
+  expect(list.getByText("2 fields: plan, limits")).toBeDefined();
+  expect(list.queryByText('"premium"')).toBeNull();
+
+  fireEvent.click(list.getByRole("button", { name: /Result from Get policy/ }));
+  expect(list.getByText('"premium"')).toBeDefined();
+  expect(list.getByText("500")).toBeDefined();
+  expect(list.getByText("true")).toBeDefined();
+  expect(list.getByText("null")).toBeDefined();
+  fireEvent.click(list.getByRole("button", { name: /limits/ }));
+  expect(list.queryByText("500")).toBeNull();
+  expect(list.getByText(/3 fields/)).toBeDefined();
+
+  expect(list.getByText("late").tagName).toBe("STRONG");
+  expect(list.getByText("Refused")).toBeDefined();
+  expect(list.getByText("Refused (403): needs sign-off")).toBeDefined();
 });
 
 it("shows an error page for an unknown claim", async () => {

@@ -20,7 +20,8 @@ load_dotenv(override=True)
 BACKEND_URL = "http://127.0.0.1:8000"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "openai/gpt-6-luna"
-STEP_LENGTH = 2000
+# Long enough for a tool's JSON to reach the dashboard whole, to show as a tree.
+STEP_LENGTH = 20_000
 
 
 def backend() -> httpx.Client:
@@ -118,11 +119,18 @@ class StepRecorder(BaseCallbackHandler):
             ).raise_for_status()
 
     def on_tool_start(
-        self, serialized: dict[str, Any], input_str: str, *, run_id: UUID, **kwargs: Any
+        self,
+        serialized: dict[str, Any],
+        input_str: str,
+        *,
+        run_id: UUID,
+        inputs: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> None:
-        """Record a tool call."""
+        """Record a tool call, with its arguments as JSON when they are known."""
         self.tool_names[run_id] = serialized["name"]
-        self.record("tool_call", serialized["name"], input_str)
+        args = input_str if inputs is None else json.dumps(inputs)
+        self.record("tool_call", serialized["name"], args)
 
     def on_tool_end(self, output: Any, *, run_id: UUID, **kwargs: Any) -> None:
         """Record what a tool returned."""
