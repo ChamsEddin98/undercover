@@ -46,11 +46,15 @@ def work(claim_id: str, llm: BaseChatModel | None = None) -> str:
 
     A claim that fails before its decision is released: back in the queue, or
     left for a handler. An approval within the limit that went unpaid is paid.
-    Returns the claim agent's one-line reply, or a line saying what went wrong.
+    Only a call that started the claim does either, so a claim someone else is
+    working is never touched. Returns the claim agent's one-line reply, or a line
+    saying what went wrong.
     """
     failure = ""
     try:
         reply = main.run(claim_id, f"{claim_id}-{uuid4().hex[:8]}", llm)
+    except main.NotWaiting as refused:
+        return f"Refused: {refused}"
     except Exception as error:  # any failure is put right below
         reply = None
         failure = f"{type(error).__name__}: {error}"[:500]
@@ -85,6 +89,7 @@ class QueueRun:
         self.claim_models = claim_models
         self.run_id = json.loads(main.call("POST", "/api/runs", {"cap": cap}))["run_id"]
         self.taken: list[str] = []
+        self.working: set[str] = set()
         self.todos: list[dict[str, str]] = []
         self.finished = False
         self.lock = threading.Lock()
@@ -114,15 +119,25 @@ class QueueRun:
         return [claim["claim_id"] for claim in self.waiting()]
 
     def take(self, claim_id: str) -> str | None:
-        """Take on a claim, or return why not."""
-        claim = json.loads(main.call("GET", f"/api/claims/{claim_id}"))
-        if claim["state"] != "waiting":
-            return f"{claim_id} is {claim['state']}, not waiting"
+        """Take on a claim and mark it as being worked, or return why not.
+
+        The check and the mark are under one lock, so two calls for the same
+        claim in one turn can't both take it.
+        """
         with self.lock:
+            if claim_id in self.working:
+                return f"{claim_id} is being worked now"
+            found = main.call("GET", f"/api/claims/{claim_id}")
+            if found.startswith("Refused"):
+                return found
+            claim = json.loads(found)
+            if claim["state"] != "waiting":
+                return f"{claim_id} is {claim['state']}, not waiting"
             if claim_id not in self.taken:
                 if len(self.taken) >= self.cap:
                     return f"This run's cap of {self.cap} claims is reached"
                 self.taken.append(claim_id)
+            self.working.add(claim_id)
         return None
 
     def tools(self) -> list[BaseTool]:
@@ -146,12 +161,17 @@ class QueueRun:
             refused = self.take(claim_id)
             if refused:
                 return f"Refused: {refused}"
-            self.set_status(claim_id, "in_progress")
-            llm = self.claim_models(claim_id) if self.claim_models else None
-            reply = work(claim_id, llm)
-            claim = main.get(f"/api/claims/{claim_id}")
-            self.set_status(claim_id, outcome(claim))
-            return reply
+            try:
+                self.set_status(claim_id, "in_progress")
+                llm = self.claim_models(claim_id) if self.claim_models else None
+                reply = work(claim_id, llm)
+                if not reply.startswith("Refused"):
+                    claim = main.get(f"/api/claims/{claim_id}")
+                    self.set_status(claim_id, outcome(claim))
+                return reply
+            finally:
+                with self.lock:
+                    self.working.discard(claim_id)
 
         @tool
         def finish_run(summary: str) -> str:

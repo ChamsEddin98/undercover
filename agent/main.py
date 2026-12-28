@@ -216,14 +216,22 @@ def claim_prompt() -> str:
     return "\n\n".join([get("/api/instructions")["claim"], *sections])
 
 
+class NotWaiting(Exception):
+    """The claim could not be started, so this run must leave it alone."""
+
+
 def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
     """Run the claim agent on one claim and return its one-line reply.
 
-    Raises when the agent fails; the caller decides what happens to the claim.
+    Raises NotWaiting when the claim can't be started, and any other error when
+    the agent fails; the caller decides what happens to the claim.
     """
     system_prompt = claim_prompt()
     with backend() as client:
-        client.post(f"/api/claims/{claim_id}/start").raise_for_status()
+        started = client.post(f"/api/claims/{claim_id}/start")
+    if started.status_code == httpx.codes.CONFLICT:
+        raise NotWaiting(started.json()["detail"])
+    started.raise_for_status()
     agent = create_agent(
         llm or model(),
         tools=tools_for(claim_id),

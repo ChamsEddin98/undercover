@@ -171,6 +171,37 @@ def test_a_claim_that_is_not_waiting_is_refused():
     assert queue_run.take("CLM-1001") == "CLM-1001 is in_progress, not waiting"
 
 
+def test_the_same_claim_twice_in_one_turn_is_worked_once():
+    llm = stub(work("CLM-1001", "CLM-1001"), finish(), AIMessage("Done."))
+    queue_agent.run_queue(1, llm, declines)
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert (claim["state"], claim["attempts"]) == ("decided", 0)
+    assert not any(step["kind"] == "error" for step in claim["steps"])
+    run = client.get("/api/runs/current").json()
+    assert [(t["claim_id"], t["status"]) for t in run["todos"]] == [
+        ("CLM-1001", "done")
+    ]
+
+
+def test_a_claim_someone_else_started_is_left_alone():
+    client.post("/api/claims/CLM-1001/start")
+    reply = queue_agent.work("CLM-1001", declines("CLM-1001"))
+    assert reply.startswith("Refused: CLM-1001 is in_progress")
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert (claim["state"], claim["attempts"], claim["steps"]) == (
+        "in_progress",
+        0,
+        [],
+    )
+
+
+def test_an_unknown_claim_is_refused():
+    queue_run = queue_agent.QueueRun(5)
+    refused = queue_run.take("CLM-0000")
+    assert refused is not None
+    assert refused.startswith("Refused (404)")
+
+
 def test_the_command_line(monkeypatch, capsys):
     worked, runs = [], []
     monkeypatch.setattr(queue_agent, "work", worked.append)
