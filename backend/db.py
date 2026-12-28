@@ -41,6 +41,7 @@ claims = Table(
     Column("amount_claimed", Float, nullable=False),
     Column("documents", JSON, nullable=False),
     Column("state", String, nullable=False),
+    Column("attempts", Integer, nullable=False),
     Column("decision", String),
     Column("payout", Float),
     Column("reason", Text),
@@ -105,6 +106,18 @@ payments = Table(
     Column("paid_at", String, nullable=False),
 )
 
+runs = Table(
+    "runs",
+    metadata,
+    Column("run_id", Integer, primary_key=True, autoincrement=True),
+    Column("cap", Integer, nullable=False),
+    Column("state", String, nullable=False),
+    Column("todos", JSON, nullable=False),
+    Column("summary", Text),
+    Column("started_at", String, nullable=False),
+    Column("finished_at", String),
+)
+
 _engine: Engine | None = None
 
 
@@ -125,6 +138,7 @@ def seed(engine: Engine) -> None:
                 {
                     **{k: v for k, v in claim.items() if k != "status"},
                     "state": "waiting",
+                    "attempts": 0,
                 }
                 for claim in read_json("claims.json")
             ],

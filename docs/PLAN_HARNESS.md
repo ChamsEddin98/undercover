@@ -104,15 +104,15 @@ Adds the run, its to-do list, the release of a failed claim and the new state.
 - `start_run`, `update_todos`, `finish_run`, `get_current_run`, and the `run_updated` event.
 - `release_claim`, the `attempts` column, the `needs_handler` state, and the `error` kind of step.
 
-- [ ] `uv run pytest backend` passes, with tests for each new operation
-- [ ] `start_run` with a cap of 5 returns a run that is `running`. `get_current_run` returns it, and `update_todos` stores the items in order and publishes `run_updated`
-- [ ] A to-do item with an unknown status is refused (422)
-- [ ] `finish_run` stores the summary and marks the run `finished`
-- [ ] `start_run` while a run is `running` marks the old run `stopped`. Its in-progress claims with no decision go back to `waiting` (or to `needs_handler` on their second failure)
-- [ ] `release_claim` on an in-progress claim with no decision moves it to `waiting` with `attempts` = 1. A second release moves it to `needs_handler`. Each release records an `error` step
-- [ ] `release_claim` on a claim with a decision is refused (409), and the claim does not change
-- [ ] `uv run -m backend.reset` clears the runs and the attempts
-- [ ] The test for `operation_id`, summary and no optional inputs still passes for every new route
+- [x] `uv run pytest backend` passes, with tests for each new operation
+- [x] `start_run` with a cap of 5 returns a run that is `running`. `get_current_run` returns it, and `update_todos` stores the items in order and publishes `run_updated`
+- [x] A to-do item with an unknown status is refused (422)
+- [x] `finish_run` stores the summary and marks the run `finished`
+- [x] `start_run` while a run is `running` marks the old run `stopped`. Its in-progress claims with no decision go back to `waiting` (or to `needs_handler` on their second failure)
+- [x] `release_claim` on an in-progress claim with no decision moves it to `waiting` with `attempts` = 1. A second release moves it to `needs_handler`. Each release records an `error` step
+- [x] `release_claim` on a claim with a decision is refused (409), and the claim does not change
+- [x] `uv run -m backend.reset` clears the runs and the attempts
+- [x] The test for `operation_id`, summary and no optional inputs still passes for every new route
 
 ## Phase 2: looking things up, and the instructions
 

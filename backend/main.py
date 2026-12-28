@@ -17,14 +17,38 @@ INSTRUCTIONS = Path(__file__).resolve().parent / "instructions.md"
 
 PAYOUT_LIMIT = db.read_json("company.json")["payout_approval_limit"]
 PING_SECONDS = 15
+# A claim that fails this many times is left for a handler.
+MAX_ATTEMPTS = 2
 
 app = FastAPI(title="UnderCover")
 
 
 class StepIn(BaseModel):
-    kind: Literal["tool_call", "tool_result", "message"]
+    kind: Literal["tool_call", "tool_result", "message", "error"]
     name: str
     content: str
+
+
+class ReleaseIn(BaseModel):
+    error: str = Field(min_length=1)
+
+
+class RunIn(BaseModel):
+    cap: int = Field(ge=1)
+
+
+class TodoIn(BaseModel):
+    claim_id: str
+    text: str = Field(min_length=1)
+    status: Literal["todo", "in_progress", "done", "left_for_handler"]
+
+
+class TodosIn(BaseModel):
+    items: list[TodoIn]
+
+
+class FinishIn(BaseModel):
+    summary: str = Field(min_length=1)
 
 
 class DecisionIn(BaseModel):
@@ -223,18 +247,51 @@ def start_claim(claim_id: str) -> dict[str, Any]:
     return publish_claim(claim_id)
 
 
+def add_step(conn: Connection, claim_id: str, step: StepIn) -> dict[str, Any]:
+    """Store one step on a claim and return it; publish it once committed."""
+    values = {**step.model_dump(), "claim_id": claim_id, "created_at": now()}
+    step_id = conn.execute(
+        insert(db.steps).values(**values).returning(db.steps.c.step_id)
+    ).scalar_one()
+    return {**values, "step_id": step_id}
+
+
 @app.post("/api/claims/{claim_id}/steps", operation_id="record_step")
 def record_step(claim_id: str, step: StepIn) -> dict[str, Any]:
     """Record one step the agent took on a claim."""
     with db.engine().begin() as conn:
         full_claim(conn, claim_id)
-        values = {**step.model_dump(), "claim_id": claim_id, "created_at": now()}
-        step_id = conn.execute(
-            insert(db.steps).values(**values).returning(db.steps.c.step_id)
-        ).scalar_one()
-    saved = {**values, "step_id": step_id}
+        saved = add_step(conn, claim_id, step)
     events.bus.publish("step_added", saved)
     return saved
+
+
+def release(conn: Connection, claim_id: str, error: str) -> dict[str, Any]:
+    """Put an undecided claim back in the queue, or leave it for a handler.
+
+    Returns the error step, to publish once committed.
+    """
+    claim = full_claim(conn, claim_id)
+    attempts = claim["attempts"] + 1
+    state = "waiting" if attempts < MAX_ATTEMPTS else "needs_handler"
+    move(
+        conn,
+        claim_id,
+        "in_progress",
+        db.claims.c.decision.is_(None),
+        state=state,
+        attempts=attempts,
+    )
+    return add_step(conn, claim_id, StepIn(kind="error", name="agent", content=error))
+
+
+@app.post("/api/claims/{claim_id}/release", operation_id="release_claim")
+def release_claim(claim_id: str, release_in: ReleaseIn) -> dict[str, Any]:
+    """Put a claim that failed before its decision back in the queue, or leave it."""
+    with db.engine().begin() as conn:
+        step = release(conn, claim_id, release_in.error)
+    events.bus.publish("step_added", step)
+    return publish_claim(claim_id)
 
 
 @app.post("/api/claims/{claim_id}/decision", operation_id="record_decision")
@@ -302,6 +359,108 @@ def sign_off(claim_id: str, sign_off: SignOffIn) -> dict[str, Any]:
             raise HTTPException(403, f"{handler.name} can't sign off this payout")
         pay(conn, claim_id, "awaiting_signoff", claim["payout"], handler.name)
     return publish_claim(claim_id)
+
+
+def run_row(conn: Connection, run_id: int) -> dict[str, Any]:
+    """Return a run, or raise a 404."""
+    row = conn.execute(select(db.runs).where(db.runs.c.run_id == run_id)).first()
+    if row is None:
+        raise HTTPException(404, f"Run {run_id} not found")
+    return dict(row._mapping)
+
+
+def publish_run(run_id: int) -> dict[str, Any]:
+    """Tell the dashboard a run changed, and return it."""
+    with db.engine().connect() as conn:
+        run = run_row(conn, run_id)
+    events.bus.publish("run_updated", run)
+    return run
+
+
+def change_run(run_id: int, **values: Any) -> dict[str, Any]:
+    """Update a run that is still running, and publish it."""
+    with db.engine().begin() as conn:
+        run_row(conn, run_id)
+        result = conn.execute(
+            update(db.runs)
+            .where(db.runs.c.run_id == run_id, db.runs.c.state == "running")
+            .values(**values)
+        )
+        if result.rowcount == 0:
+            raise HTTPException(409, f"Run {run_id} is not running")
+    return publish_run(run_id)
+
+
+def stop_runs(conn: Connection) -> tuple[list[int], list[str], list[dict[str, Any]]]:
+    """Stop the runs left running, and release their claims still undecided.
+
+    Returns the stopped runs, the released claims and their error steps.
+    """
+    stopped = conn.execute(select(db.runs).where(db.runs.c.state == "running")).all()
+    released, steps = [], []
+    for run in stopped:
+        conn.execute(
+            update(db.runs)
+            .where(db.runs.c.run_id == run.run_id)
+            .values(state="stopped", finished_at=now())
+        )
+        claim_ids = {todo["claim_id"] for todo in run.todos}
+        stuck = conn.execute(
+            select(db.claims.c.claim_id).where(
+                db.claims.c.claim_id.in_(claim_ids),
+                db.claims.c.state == "in_progress",
+                db.claims.c.decision.is_(None),
+            )
+        ).scalars()
+        for claim_id in stuck:
+            steps.append(release(conn, claim_id, "The run stopped before a decision."))
+            released.append(claim_id)
+    return [run.run_id for run in stopped], released, steps
+
+
+@app.post("/api/runs", operation_id="start_run")
+def start_run(run: RunIn) -> dict[str, Any]:
+    """Start a run of the queue that works at most cap claims, stopping any left."""
+    with db.engine().begin() as conn:
+        stopped, released, steps = stop_runs(conn)
+        run_id = conn.execute(
+            insert(db.runs)
+            .values(cap=run.cap, state="running", todos=[], started_at=now())
+            .returning(db.runs.c.run_id)
+        ).scalar_one()
+    for step in steps:
+        events.bus.publish("step_added", step)
+    for claim_id in released:
+        publish_claim(claim_id)
+    for old in stopped:
+        publish_run(old)
+    return publish_run(run_id)
+
+
+@app.put("/api/runs/{run_id}/todos", operation_id="update_todos")
+def update_todos(run_id: int, todos: TodosIn) -> dict[str, Any]:
+    """Replace a running run's to-do list."""
+    return change_run(run_id, todos=[item.model_dump() for item in todos.items])
+
+
+@app.post("/api/runs/{run_id}/finish", operation_id="finish_run")
+def finish_run(run_id: int, finish: FinishIn) -> dict[str, Any]:
+    """Finish a run with its summary for the handlers."""
+    return change_run(
+        run_id, state="finished", summary=finish.summary, finished_at=now()
+    )
+
+
+@app.get("/api/runs/current", operation_id="get_current_run")
+def get_current_run() -> dict[str, Any]:
+    """Get the latest run of the queue, with its to-do list."""
+    with db.engine().connect() as conn:
+        run_id = conn.execute(
+            select(db.runs.c.run_id).order_by(db.runs.c.run_id.desc()).limit(1)
+        ).scalar()
+        if run_id is None:
+            raise HTTPException(404, "No run yet")
+        return run_row(conn, run_id)
 
 
 @app.get(
