@@ -1,0 +1,216 @@
+"""The UnderCover Agent's queue agent: works the queue, a fresh claim agent each."""
+
+import json
+import threading
+from collections.abc import Callable
+from typing import Any, Literal
+from uuid import uuid4
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    ModelRetryMiddleware,
+    hook_config,
+)
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+from langchain_core.tools import BaseTool, tool
+from pydantic import BaseModel
+
+from agent import main
+
+# How many claims are worked at the same time.
+CONCURRENCY = 3
+# How many times the agent is sent back for claims it missed.
+MISSED_CHECKS = 3
+
+ClaimModels = Callable[[str], BaseChatModel]
+
+
+class TodoItem(BaseModel):
+    claim_id: str
+    text: str
+    status: Literal["todo", "in_progress", "done", "left_for_handler"]
+
+
+def outcome(claim: dict[str, Any]) -> str:
+    """Return a to-do status for where a claim stands after it was worked."""
+    if claim["state"] == "needs_handler":
+        return "left_for_handler"
+    return "todo" if claim["state"] == "waiting" else "done"
+
+
+def work(claim_id: str, llm: BaseChatModel | None = None) -> str:
+    """Work one claim with a fresh claim agent, and put right what fails.
+
+    A claim that fails before its decision is released: back in the queue, or
+    left for a handler. An approval within the limit that went unpaid is paid.
+    Returns the claim agent's one-line reply, or a line saying what went wrong.
+    """
+    failure = ""
+    try:
+        reply = main.run(claim_id, f"{claim_id}-{uuid4().hex[:8]}", llm)
+    except Exception as error:  # any failure is put right below
+        reply = None
+        failure = f"{type(error).__name__}: {error}"[:500]
+    claim = main.get(f"/api/claims/{claim_id}")
+    if claim["state"] == "in_progress" and claim["decision"] == "approve":
+        main.call(
+            "POST", f"/api/claims/{claim_id}/payment", {"amount": claim["payout"]}
+        )
+    if reply is not None:
+        return reply
+    if claim["decision"] is None:
+        claim = json.loads(
+            main.call("POST", f"/api/claims/{claim_id}/release", {"error": failure})
+        )
+        where = (
+            "left for a handler"
+            if claim["state"] == "needs_handler"
+            else ("back in the queue")
+        )
+        return f"{claim_id} | failed: {failure} | {where}"
+    return (
+        f"{claim_id} | {claim['decision']} | ${claim['payout']:,.2f} | "
+        f"why: {claim['reason']} | attention: the agent failed after deciding"
+    )
+
+
+class QueueRun:
+    """One run of the queue: its cap, its to-do list and the claims it took on."""
+
+    def __init__(self, cap: int, claim_models: ClaimModels | None = None) -> None:
+        self.cap = cap
+        self.claim_models = claim_models
+        self.run_id = json.loads(main.call("POST", "/api/runs", {"cap": cap}))["run_id"]
+        self.taken: list[str] = []
+        self.todos: list[dict[str, str]] = []
+        self.finished = False
+        self.lock = threading.Lock()
+
+    def save_todos(self) -> None:
+        main.call("PUT", f"/api/runs/{self.run_id}/todos", {"items": self.todos})
+
+    def set_status(self, claim_id: str, status: str) -> None:
+        """Set a claim's to-do status, adding an item if the list has none."""
+        with self.lock:
+            item = next((t for t in self.todos if t["claim_id"] == claim_id), None)
+            if item is None:
+                item = {"claim_id": claim_id, "text": f"Decide {claim_id}"}
+                self.todos.append(item)
+            item["status"] = status
+            self.save_todos()
+
+    def waiting(self) -> list[dict[str, Any]]:
+        """The waiting claims this run may still work: its own retries, then new."""
+        claims = [c for c in main.get("/api/claims") if c["state"] == "waiting"]
+        retries = [c for c in claims if c["claim_id"] in self.taken]
+        new = [c for c in claims if c["claim_id"] not in self.taken]
+        return retries + new[: self.cap - len(self.taken)]
+
+    def missed(self) -> list[str]:
+        """The claims within the cap that are still waiting."""
+        return [claim["claim_id"] for claim in self.waiting()]
+
+    def take(self, claim_id: str) -> str | None:
+        """Take on a claim, or return why not."""
+        claim = json.loads(main.call("GET", f"/api/claims/{claim_id}"))
+        if claim["state"] != "waiting":
+            return f"{claim_id} is {claim['state']}, not waiting"
+        with self.lock:
+            if claim_id not in self.taken:
+                if len(self.taken) >= self.cap:
+                    return f"This run's cap of {self.cap} claims is reached"
+                self.taken.append(claim_id)
+        return None
+
+    def tools(self) -> list[BaseTool]:
+        @tool
+        def list_waiting_claims() -> str:
+            """List the waiting claims this run may work, up to its cap."""
+            fields = ("claim_id", "claim_type", "summary", "amount_claimed")
+            return json.dumps([{k: c[k] for k in fields} for c in self.waiting()])
+
+        @tool
+        def write_todos(items: list[TodoItem]) -> str:
+            """Replace the run's to-do list: one item for each claim to work."""
+            with self.lock:
+                self.todos = [item.model_dump() for item in items]
+                self.save_todos()
+            return f"The to-do list has {len(items)} items."
+
+        @tool
+        def work_claim(claim_id: str) -> str:
+            """Give one claim to a fresh claim agent, and get its one-line reply."""
+            refused = self.take(claim_id)
+            if refused:
+                return f"Refused: {refused}"
+            self.set_status(claim_id, "in_progress")
+            llm = self.claim_models(claim_id) if self.claim_models else None
+            reply = work(claim_id, llm)
+            claim = main.get(f"/api/claims/{claim_id}")
+            self.set_status(claim_id, outcome(claim))
+            return reply
+
+        @tool
+        def finish_run(summary: str) -> str:
+            """Finish the run with a short summary for the claims handlers."""
+            finish = {"summary": summary}
+            result = main.call("POST", f"/api/runs/{self.run_id}/finish", finish)
+            self.finished = not result.startswith("Refused")
+            return "The run is finished." if self.finished else result
+
+        return [list_waiting_claims, write_todos, work_claim, finish_run]
+
+
+class MissedClaims(AgentMiddleware):
+    """Before the queue agent finishes, sends it back for claims it missed."""
+
+    def __init__(self, queue_run: QueueRun) -> None:
+        super().__init__()
+        self.queue_run = queue_run
+        self.checks = 0
+
+    @hook_config(can_jump_to=["model"])
+    def after_agent(self, state: Any, runtime: Any) -> dict[str, Any] | None:
+        missed = self.queue_run.missed()
+        if (not missed and self.queue_run.finished) or self.checks >= MISSED_CHECKS:
+            return None
+        self.checks += 1
+        if missed:
+            note = (
+                f"Before you finish: these claims within this run's cap are still "
+                f"waiting: {', '.join(missed)}. Work them, then call finish_run."
+            )
+        else:
+            note = "Every claim is worked. Call finish_run with the summary."
+        return {"messages": [HumanMessage(note)], "jump_to": "model"}
+
+
+def run_queue(
+    cap: int,
+    llm: BaseChatModel | None = None,
+    claim_models: ClaimModels | None = None,
+) -> str:
+    """Work up to cap waiting claims with the queue agent; return its summary."""
+    queue_run = QueueRun(cap, claim_models)
+    middleware: list[AgentMiddleware[Any, Any, Any]] = [
+        ModelRetryMiddleware(max_retries=main.RETRIES, initial_delay=main.RETRY_DELAY),
+        ModelCallLimitMiddleware(run_limit=2 * cap + 20, exit_behavior="end"),
+        MissedClaims(queue_run),
+    ]
+    agent = create_agent(
+        llm or main.model(),
+        tools=queue_run.tools(),
+        system_prompt=main.get("/api/instructions")["queue"],
+        middleware=middleware,
+    )
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": "Please work the queue."}]},
+        config={"max_concurrency": CONCURRENCY},
+    )
+    if not queue_run.finished:
+        summary = result["messages"][-1].text or "The run ended without a summary."
+        main.call("POST", f"/api/runs/{queue_run.run_id}/finish", {"summary": summary})
+    return main.get("/api/runs/current")["summary"]

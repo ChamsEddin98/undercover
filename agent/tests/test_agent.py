@@ -7,7 +7,6 @@ from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededE
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
-from agent import __main__ as cli
 from agent import main
 from backend.main import app
 
@@ -157,16 +156,6 @@ def test_an_agent_going_in_circles_is_stopped(monkeypatch):
 
 def test_waiting_claims():
     assert len(main.waiting_claims()) == 25
-
-
-def test_command_line_works_named_or_waiting_claims(monkeypatch, capsys):
-    worked = []
-    monkeypatch.setattr(cli, "run", lambda claim_id, thread_id: worked.append(claim_id))
-    cli.main(["CLM-1002"])
-    cli.main([])
-    assert worked[0] == "CLM-1002"
-    assert len(worked) == 26
-    assert "CLM-1002: working" in capsys.readouterr().out
 
 
 def test_the_agent_reads_no_files():

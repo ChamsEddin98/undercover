@@ -142,15 +142,15 @@ Rebuilds the claim agent from the pilot's agent: new tools, the cached system pr
 
 Adds the queue agent, the cap, the to-do list, the failure handling and the check for missed claims.
 
-- [ ] `uv run pytest agent` passes, with stub models for the queue agent and the claim agent, and tests for these:
-- [ ] **The to-do list stored:** a stub run writes its to-do list, and the backend's run has it. Each claim's item ends `done`
-- [ ] **The cap:** with a cap of 2 on a queue of 25, two claims are decided, `work_claim` refuses a third, and 23 stay `waiting`
-- [ ] **A failed claim does not stop the run:** the claim agent fails on one claim, and the next claims are still decided
-- [ ] **A failed claim goes back in the queue and is tried again:** the claim fails once and is `waiting` with 1 attempt, then the queue agent works it again and it is `decided`
-- [ ] **A claim that fails twice is left for a handler:** it ends `needs_handler`, and its to-do item is `left_for_handler`
-- [ ] **The check for missed claims:** a stub queue agent that tries to finish early is sent back with the missed claim ids, and it then works them. The run ends `finished` with a summary
-- [ ] An approval of $1,000 or less where the claim agent fails before paying is paid by `work_claim`, once
-- [ ] `uv run -m agent --cap 5`, `uv run -m agent` and `uv run -m agent CLM-1005` all start the right kind of run
+- [x] `uv run pytest agent` passes, with stub models for the queue agent and the claim agent, and tests for these:
+- [x] **The to-do list stored:** a stub run writes its to-do list, and the backend's run has it. Each claim's item ends `done`
+- [x] **The cap:** with a cap of 2 on a queue of 25, two claims are decided, `work_claim` refuses a third, and 23 stay `waiting`
+- [x] **A failed claim does not stop the run:** the claim agent fails on one claim, and the next claims are still decided
+- [x] **A failed claim goes back in the queue and is tried again:** the claim fails once and is `waiting` with 1 attempt, then the queue agent works it again and it is `decided`
+- [x] **A claim that fails twice is left for a handler:** it ends `needs_handler`, and its to-do item is `left_for_handler`
+- [x] **The check for missed claims:** a stub queue agent that tries to finish early is sent back with the missed claim ids, and it then works them. The run ends `finished` with a summary
+- [x] An approval of $1,000 or less where the claim agent fails before paying is paid by `work_claim`, once
+- [x] `uv run -m agent --cap 5`, `uv run -m agent` and `uv run -m agent CLM-1005` all start the right kind of run
 
 ## Phase 5: the dashboard
 

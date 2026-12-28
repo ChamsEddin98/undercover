@@ -1,16 +1,30 @@
-"""Work claims from the command line, named or every waiting claim."""
+"""Work the queue, or named claims, from the command line.
 
+uv run -m agent              works every waiting claim
+uv run -m agent --cap 5      works at most 5 claims, and the rest stay waiting
+uv run -m agent CLM-1005     works one claim with the claim agent alone
+"""
+
+import argparse
 import sys
-from uuid import uuid4
 
-from agent.main import run, waiting_claims
+from agent import queue_agent
+from agent.main import waiting_claims
 
 
-def main(claim_ids: list[str]) -> None:
-    """Run the agent on each claim in turn and print its reply."""
-    for claim_id in claim_ids or waiting_claims():
+def main(args: list[str]) -> None:
+    """Run the queue agent, or the claim agent on each named claim."""
+    parser = argparse.ArgumentParser(prog="uv run -m agent")
+    parser.add_argument("claim_ids", nargs="*", help="claims to work, one by one")
+    parser.add_argument("--cap", type=int, help="the most claims a run works")
+    options = parser.parse_args(args)
+    for claim_id in options.claim_ids:
         print(f"{claim_id}: working")
-        print(f"{claim_id}: {run(claim_id, f'{claim_id}-{uuid4().hex[:8]}')}")
+        print(queue_agent.work(claim_id))
+    if not options.claim_ids:
+        cap = options.cap or max(len(waiting_claims()), 1)
+        print(f"Working the queue, at most {cap} claims")
+        print(queue_agent.run_queue(cap))
 
 
 if __name__ == "__main__":
