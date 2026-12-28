@@ -1,6 +1,6 @@
 # Status
 
-The claims pilot is built, as planned in `docs/PLAN.md`.
+The claims pilot is built, as planned in `docs/PLAN.md`, and the agent's harness, as planned in `docs/PLAN_HARNESS.md`: one run works the queue with a to-do list, a fresh claim agent for each claim, the claims manual looked up section by section, and failures put right by themselves.
 
 ## What's built
 
@@ -14,7 +14,7 @@ The claims pilot is built, as planned in `docs/PLAN.md`.
   - Live events at `GET /api/events` (Server-Sent Events). Events have numbered ids that keep rising across restarts, so a reconnecting client gets what it missed, or a `reload` when the gap is too old. An idle stream gets a `ping` every 15 seconds.
 - `agent/`: the UnderCover Agent.
   - The claim agent (`agent/main.py`): `create_agent` with eight tools bound to the one claim it is working, so the model names no ids: `get_claim`, `get_policy`, `get_customer`, `get_claim_facts`, `list_sections`, `read_section`, `record_decision` and `pay_claim`. Its system prompt is the claim instructions and the wording's general sections (1, 9, 10, 11 and 12), the same text for every claim so the provider can cache it; the claim id comes only in the user message. It reads the other sections of the wording and the manual one at a time, and ends with a one-line reply. A callback posts each tool call, tool result and message to the claim as it happens. Refusals from the backend go back to the model as text.
-  - The queue agent (`agent/queue_agent.py`): `create_agent` with `list_waiting_claims`, `write_todos`, `work_claim` and `finish_run`. It plans the run as a to-do list stored on the run, gives each claim to a fresh claim agent (up to 3 at the same time), and finishes with a short summary written from the one-line replies. Code holds the cap. `work_claim` keeps the claim's to-do item up to date, puts a claim that fails before its decision back in the queue (left for a handler on its second failure), and pays an approval within the limit that went unpaid. An `after_agent` middleware sends the agent back, up to 3 times, when claims within the cap are still waiting or it has not finished the run.
+  - The queue agent (`agent/queue_agent.py`): `create_agent` with `list_waiting_claims`, `write_todos`, `work_claim` and `finish_run`. It plans the run as a to-do list stored on the run, gives each claim to a fresh claim agent (up to 3 at the same time), and finishes with a short summary written from the one-line replies. Code holds the cap. `work_claim` keeps the claim's to-do item up to date (the model can't change the status of a claim it worked), works a claim only if this run started it, puts a claim that fails before its decision back in the queue (left for a handler on its second failure), and pays an approval within the limit that went unpaid. An `after_agent` middleware sends the agent back, up to 3 times, when claims within the cap are still waiting or it has not finished the run.
   - Middleware retries a failing model or tool call twice, and stops a claim agent after 20 model calls.
   - The model is `deepseek/deepseek-v4.1-flash` with low reasoning effort, sent to Alibaba then DeepInfra with no fallback, or the model in `MODEL_NAME`.
 - `dashboard/`: React Router routes `/` (the queue with counts for each state, including "Left for a handler", and a panel for the latest run: its to-do list with each item's status, its progress, and the summary as plain text when it ends), `/claims/:claimId` (the claim in full: story, items, documents, policy, customer history, the sections of the wording and the manual the agent read, the agent's steps with failures in Raspberry, its decision, and a sign-off form when a payout waits for one) and `/instructions` (both sets of instructions, read only). MUI themed from `docs/BRAND.md`, in light and dark mode from the system setting. The instructions show as formatted Markdown. Each of the agent's steps is a card that folds, coloured by kind (the agent's words, a tool call, a result, a refusal), with JSON shown as a coloured tree whose objects fold.
@@ -36,10 +36,11 @@ Run each command from the repo root.
 | Put every claim back in the queue | `uv run -m backend.reset` | Refills the database from `data/`, so decisions, steps and payments are gone. Works while the backend runs; reload the dashboard afterwards |
 | Run every check | `npm run check` | Python, TypeScript and the end-to-end tests |
 
-The database is `undercover.db` at the repo root, or the file in `UNDERCOVER_DB`. Deleting it also starts again from `data/`, the next time the backend starts.
+The database is `undercover.db` at the repo root, or the file in `UNDERCOVER_DB`. Deleting it also starts again from `data/`, the next time the backend starts. A database from before the harness lacks its tables: run `uv run -m backend.reset` once.
 
 ## Known limits
 
 - No sign-in, as the spec says for the pilot: anyone who can reach the API can sign off as any handler.
-- A claim that fails partway, or an approval of $1,000 or less that the agent doesn't pay, stays in progress.
+- One run of the queue at a time: a new run stops one left running. A named claim worked with `uv run -m agent CLM-1005` while a run goes is not part of that run.
+- Runs and their to-do lists live in SQLite with the claims, but the agents keep no state of their own: a run that stops halfway is not resumed, and its undecided claims go back in the queue when the next run starts.
 - The event buffer lives in memory; after a restart, open dashboards reload rather than replay.

@@ -90,6 +90,8 @@ class QueueRun:
         self.run_id = json.loads(main.call("POST", "/api/runs", {"cap": cap}))["run_id"]
         self.taken: list[str] = []
         self.working: set[str] = set()
+        # The status code set for each claim it worked, which the model can't change.
+        self.statuses: dict[str, str] = {}
         self.todos: list[dict[str, str]] = []
         self.finished = False
         self.lock = threading.Lock()
@@ -105,6 +107,7 @@ class QueueRun:
                 item = {"claim_id": claim_id, "text": f"Decide {claim_id}"}
                 self.todos.append(item)
             item["status"] = status
+            self.statuses[claim_id] = status
             self.save_todos()
 
     def waiting(self) -> list[dict[str, Any]]:
@@ -151,7 +154,13 @@ class QueueRun:
         def write_todos(items: list[TodoItem]) -> str:
             """Replace the run's to-do list: one item for each claim to work."""
             with self.lock:
-                self.todos = [item.model_dump() for item in items]
+                # A claim this run has worked keeps the status code gave it.
+                self.todos = [
+                    {**item.model_dump(), "status": self.statuses[item.claim_id]}
+                    if item.claim_id in self.statuses
+                    else item.model_dump()
+                    for item in items
+                ]
                 self.save_todos()
             return f"The to-do list has {len(items)} items."
 

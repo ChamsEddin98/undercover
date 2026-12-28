@@ -168,11 +168,11 @@ Shows the run and its to-do list, the sections read, the new state, error steps 
 
 ## Phase 6: a real run and the handover
 
-- [ ] After `uv run -m backend.reset`, with `npm run dev` running, `uv run -m agent --cap 5` on the default model works 5 claims on its own. The other 20 stay waiting
-- [ ] In the browser, the to-do list fills in and is ticked off as the run goes. Each of the 5 claims shows its steps, including the sections it read
-- [ ] The run ends with a summary, and the OpenRouter usage shows cached tokens for the claim agents' calls
-- [ ] `docs/SPEC.md`, `docs/TECH_STACK.md` and `docs/STATUS.md` describe the product as it now is
-- [ ] `npm run check` passes in full
+- [x] After `uv run -m backend.reset`, with `npm run dev` running, `uv run -m agent --cap 5` on the default model works 5 claims on its own. The other 20 stay waiting
+- [x] In the browser, the to-do list fills in and is ticked off as the run goes. Each of the 5 claims shows its steps, including the sections it read
+- [x] The run ends with a summary, and the OpenRouter usage shows cached tokens for the claim agents' calls
+- [x] `docs/SPEC.md`, `docs/TECH_STACK.md` and `docs/STATUS.md` describe the product as it now is
+- [x] `npm run check` passes in full
 
 ## Not in this plan
 

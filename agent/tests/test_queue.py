@@ -171,6 +171,30 @@ def test_a_claim_that_is_not_waiting_is_refused():
     assert queue_run.take("CLM-1001") == "CLM-1001 is in_progress, not waiting"
 
 
+def test_the_model_cannot_change_the_status_of_a_claim_it_worked():
+    approve = {**DECLINE, "decision": "approve", "payout": 1500}
+
+    def approves(claim_id: str):
+        return stub(
+            calls(("record_decision", approve)),
+            AIMessage(f"{claim_id} | approve | $1,500.00 | why: x | attention: x"),
+        )
+
+    marked = [
+        {"claim_id": "CLM-1003", "text": "Sign-off", "status": "left_for_handler"}
+    ]
+    llm = stub(
+        work("CLM-1003"),
+        calls(("write_todos", {"items": marked})),
+        finish(),
+        AIMessage("Done."),
+    )
+    queue_agent.run_queue(1, llm, approves)
+    assert state("CLM-1003") == "awaiting_signoff"
+    todo = client.get("/api/runs/current").json()["todos"][0]
+    assert (todo["text"], todo["status"]) == ("Sign-off", "done")
+
+
 def test_the_same_claim_twice_in_one_turn_is_worked_once():
     llm = stub(work("CLM-1001", "CLM-1001"), finish(), AIMessage("Done."))
     queue_agent.run_queue(1, llm, declines)
