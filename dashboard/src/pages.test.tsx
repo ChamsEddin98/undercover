@@ -104,18 +104,28 @@ it("shows that the agent is working", async () => {
   ).toBeDefined();
 });
 
-it("shows the instructions read only", async () => {
-  stubApi({ "/api/instructions": { text: "You are the UnderCover Agent." } });
+it("shows both sets of instructions read only", async () => {
+  stubApi({
+    "/api/instructions": {
+      queue: "Run the queue.",
+      claim: "Decide the claim.",
+    },
+  });
   renderAt("/instructions");
-  const text = await screen.findByLabelText("Instructions");
-  expect(text.textContent).toBe("You are the UnderCover Agent.");
+  const queue = await screen.findByLabelText("Running the queue");
+  expect(queue.textContent).toBe("Run the queue.");
+  expect(screen.getByLabelText("Working a claim").textContent).toBe(
+    "Decide the claim.",
+  );
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
 it("shows the instructions' Markdown as formatted text", async () => {
   stubApi({
     "/api/instructions": {
-      text: "# UnderCover Agent\n\n## Deciding\n\n1. Read the **claim**.\n\n<b>raw</b>",
+      queue: "",
+      claim:
+        "# UnderCover Agent\n\n## Deciding\n\n1. Read the **claim**.\n\n<b>raw</b>",
     },
   });
   renderAt("/instructions");

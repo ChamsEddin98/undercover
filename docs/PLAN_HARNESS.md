@@ -118,13 +118,13 @@ Adds the run, its to-do list, the release of a failed claim and the new state.
 
 Adds the sections, the facts and the two sets of instructions. Updates `docs/SPEC.md`.
 
-- [ ] `uv run pytest backend` passes
-- [ ] `GET /api/documents` lists the 12 sections of the wording and the 14 sections of the manual, each with its number and title
-- [ ] `GET /api/documents/manual/sections/9` returns "9. Repeat claims" in full. An unknown document or section returns 404
-- [ ] `GET /api/claims/{claim_id}/facts` returns the right facts for a baggage claim (items above the per-item limit), a trip cancellation (days before departure) and a customer with earlier claims (claims in the last 12 months). Tests use the claim records, never `data/evals/`
-- [ ] Each fact answer carries the note that the facts do not decide the claim
-- [ ] `GET /api/instructions` returns `queue` and `claim`. `claim` names `read_section`, `get_claim_facts` and the one-line reply
-- [ ] `docs/SPEC.md` no longer has the manual under "Not for now", and it says decisions follow the wording and the manual
+- [x] `uv run pytest backend` passes
+- [x] `GET /api/documents` lists the 12 sections of the wording and the 14 sections of the manual, each with its number and title
+- [x] `GET /api/documents/manual/sections/9` returns "9. Repeat claims" in full. An unknown document or section returns 404
+- [x] `GET /api/claims/{claim_id}/facts` returns the right facts for a baggage claim (items above the per-item limit), a trip cancellation (days before departure) and a customer with earlier claims (claims in the last 12 months). Tests use the claim records, never `data/evals/`
+- [x] Each fact answer carries the note that the facts do not decide the claim
+- [x] `GET /api/instructions` returns `queue` and `claim`. `claim` names `read_section`, `get_claim_facts` and the one-line reply
+- [x] `docs/SPEC.md` no longer has the manual under "Not for now", and it says decisions follow the wording and the manual
 
 ## Phase 3: the claim agent
 

@@ -5,7 +5,8 @@ The claims pilot is built, as planned in `docs/PLAN.md`.
 ## What's built
 
 - `backend/`: UnderCover's records in SQLite through SQLAlchemy Core, filled from `data/` the first time the backend starts (never from `data/evals/` or `data/security/`).
-  - The read API: claims, policies with their plans and add-ons, customers with their history, handlers, the policy wording and the agent's instructions (`backend/instructions.md`).
+  - The read API: claims, policies with their plans and add-ons, customers with their history, handlers, the policy wording and the agent's two sets of instructions (`backend/instructions/queue.md` and `claim.md`).
+  - Looking things up: `list_sections` and `read_section` serve the numbered sections of the policy wording and the claims manual. `get_claim_facts` gives what code calculates for a claim (days to filing, trip dates, item totals, items over the per-item limit, the customer's claims in 12 months, the pre-existing look-back), with a note that the facts don't decide it.
   - The claim workflow: `start_claim`, `record_step`, `record_decision`, `pay_claim` and `sign_off`. Each state change is one conditional update, so two requests can't both win.
   - The payment rule: an approval over $1,000 waits in `awaiting_signoff`, and `pay_claim` refuses it whatever the agent does. A handler's sign-off releases the payment and records their name.
   - Runs of the queue: `start_run` with a cap, `update_todos` (the run's to-do list), `finish_run` with a summary and `get_current_run`, with `run_updated` events. A new run stops one left running and releases its undecided claims.

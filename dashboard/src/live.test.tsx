@@ -13,6 +13,7 @@ import {
   customer,
   handlers,
   live,
+  opened,
   policy,
   renderAt,
   row,
@@ -47,6 +48,7 @@ it("shows the connection is live once the stream opens", async () => {
   stubApi({ "/api/claims": [row] });
   renderAt("/");
   await screen.findByRole("table", { name: "Claims" });
+  await opened();
   expect(screen.getByRole("status").textContent).toBe("Connecting");
   act(() => {
     live().onopen?.();
@@ -62,6 +64,7 @@ it("updates a claim's state on the queue as it changes", async () => {
   stubApi({ "/api/claims": [row] });
   renderAt("/");
   const table = await screen.findByRole("table", { name: "Claims" });
+  await opened();
   expect(within(table).getByText("Waiting")).toBeDefined();
   live().emit("claim_updated", { ...row, state: "in_progress" });
   expect(within(table).getByText("In progress")).toBeDefined();
@@ -72,7 +75,7 @@ it("reloads the queue when the stream asks for it", async () => {
   const fetchMock = stubApi({ "/api/claims": [row] });
   renderAt("/");
   await screen.findByRole("table", { name: "Claims" });
-  live().emit("reload", {});
+  (await opened()).emit("reload", {});
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -82,6 +85,7 @@ it("shows the agent's steps on the claim as they happen", async () => {
   claimApi();
   renderAt("/claims/CLM-1001");
   await screen.findByText("No steps yet.");
+  await opened();
   live().emit("step_added", step);
   live().emit("step_added", step);
   live().emit("step_added", { ...step, step_id: 8, claim_id: "CLM-1002" });
@@ -94,6 +98,7 @@ it("reloads the claim when it changes", async () => {
   const fetchMock = claimApi();
   renderAt("/claims/CLM-1001");
   await screen.findByText("The agent is working on this claim.");
+  await opened();
   live().emit("claim_updated", { ...row, claim_id: "CLM-1002" });
   live().emit("claim_updated", { ...row, state: "decided" });
   live().emit("reload", {});
@@ -153,7 +158,7 @@ it("opens a new connection and reloads when the stream goes quiet", async () => 
   const fetchMock = stubApi({ "/api/claims": [row] });
   renderAt("/");
   await screen.findByRole("table", { name: "Claims" });
-  const first = live();
+  const first = await opened();
   act(() => {
     vi.advanceTimersByTime(30_000);
   });
@@ -181,7 +186,7 @@ it("reconnects by itself when the browser gives up on the stream", async () => {
   const fetchMock = stubApi({ "/api/claims": [row] });
   renderAt("/");
   await screen.findByRole("table", { name: "Claims" });
-  const first = live();
+  const first = await opened();
   first.readyState = 2;
   act(() => {
     first.onerror?.();

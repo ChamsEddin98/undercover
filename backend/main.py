@@ -11,9 +11,9 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement, Connection, Table, insert, select, update
 
-from backend import db, events
+from backend import db, documents, events, facts
 
-INSTRUCTIONS = Path(__file__).resolve().parent / "instructions.md"
+INSTRUCTIONS = Path(__file__).resolve().parent / "instructions"
 
 PAYOUT_LIMIT = db.read_json("company.json")["payout_approval_limit"]
 PING_SECONDS = 15
@@ -165,10 +165,58 @@ def get_policy_wording() -> dict[str, str]:
     return {"text": (db.DATA / "policy_wording.md").read_text(encoding="utf-8")}
 
 
+@app.get("/api/documents", operation_id="list_sections")
+def list_sections() -> dict[str, Any]:
+    """List the numbered sections of the policy wording and the claims manual."""
+    return {
+        document: {
+            "title": documents.title(document),
+            "sections": [
+                {"number": number, "title": section["title"]}
+                for number, section in documents.sections(document).items()
+            ],
+        }
+        for document in documents.FILES
+    }
+
+
+@app.get("/api/documents/{document}/sections/{number}", operation_id="read_section")
+def read_section(document: str, number: int) -> dict[str, Any]:
+    """Read one numbered section of the policy wording or the claims manual."""
+    if document not in documents.FILES:
+        raise HTTPException(404, f"No document {document}: use wording or manual")
+    section = documents.sections(document).get(number)
+    if section is None:
+        raise HTTPException(404, f"The {document} has no section {number}")
+    return {"document": document, "number": number, **section}
+
+
+@app.get("/api/claims/{claim_id}/facts", operation_id="get_claim_facts")
+def get_claim_facts(claim_id: str) -> dict[str, Any]:
+    """Get the facts that code calculates for a claim: dates, totals and limits."""
+    with db.engine().connect() as conn:
+        claim = full_claim(conn, claim_id)
+        policy = record(conn, db.policies, claim["policy_id"])
+        plan = record(conn, db.plans, policy["plan"])
+        customer = record(conn, db.customers, claim["customer_id"])
+        queued = conn.execute(
+            select(db.claims.c.claim_id, db.claims.c.submitted_on).where(
+                db.claims.c.customer_id == claim["customer_id"]
+            )
+        ).all()
+    earlier = [
+        {"claim_id": row.claim_id, "filed_on": row.submitted_on} for row in queued
+    ] + customer["previous_claims"]
+    return facts.claim_facts(claim, policy, plan["per_item_limit"], earlier)
+
+
 @app.get("/api/instructions", operation_id="get_instructions")
 def get_instructions() -> dict[str, str]:
-    """Get the UnderCover Agent's instructions."""
-    return {"text": INSTRUCTIONS.read_text(encoding="utf-8")}
+    """Get the agent's instructions for running the queue and for working a claim."""
+    return {
+        name: (INSTRUCTIONS / f"{name}.md").read_text(encoding="utf-8")
+        for name in ("queue", "claim")
+    }
 
 
 @app.get("/api/handlers", operation_id="list_handlers")

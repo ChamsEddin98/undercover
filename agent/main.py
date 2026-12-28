@@ -161,7 +161,7 @@ def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
         instructions = client.get("/api/instructions").raise_for_status().json()
         client.post(f"/api/claims/{claim_id}/start").raise_for_status()
     agent = create_agent(
-        llm or model(), tools=tools_for(claim_id), system_prompt=instructions["text"]
+        llm or model(), tools=tools_for(claim_id), system_prompt=instructions["claim"]
     )
     result = agent.invoke(
         {"messages": [{"role": "user", "content": f"Please decide claim {claim_id}."}]},

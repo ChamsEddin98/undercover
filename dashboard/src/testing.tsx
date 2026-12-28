@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
 import { vi } from "vitest";
 import type { Claim, ClaimRow, Customer, Handler, Policy } from "./api";
@@ -138,6 +138,8 @@ export class FakeEventSource {
 }
 
 export function renderAt(path: string) {
+  // A source left from an earlier test must never stand in for this page's own.
+  sources.length = 0;
   vi.stubGlobal("EventSource", FakeEventSource);
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   return { router, ...render(<RouterProvider router={router} />) };
@@ -147,4 +149,9 @@ export function live(): FakeEventSource {
   const source = sources.at(-1);
   if (!source) throw new Error("No EventSource was opened");
   return source;
+}
+
+/** Waits until the page has opened its EventSource, and returns it. */
+export async function opened(): Promise<FakeEventSource> {
+  return waitFor(() => live());
 }

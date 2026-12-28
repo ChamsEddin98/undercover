@@ -41,8 +41,13 @@ export async function claimLoader({
   return { loadedAt, claim, policy, customer, handlers };
 }
 
-export async function instructionsLoader(): Promise<string> {
-  return (await getJson<{ text: string }>("/api/instructions")).text;
+export interface Instructions {
+  queue: string;
+  claim: string;
+}
+
+export async function instructionsLoader(): Promise<Instructions> {
+  return getJson<Instructions>("/api/instructions");
 }
 
 export async function signOffAction({

@@ -75,7 +75,7 @@ def test_get_customer_with_history():
 
 def test_documents():
     assert "Policy Wording" in client.get("/api/policy-wording").json()["text"]
-    assert "UnderCover Agent" in client.get("/api/instructions").json()["text"]
+    assert "UnderCover Agent" in client.get("/api/instructions").json()["claim"]
 
 
 def test_unknown_ids():

@@ -82,8 +82,11 @@ test("a payout over $1,000 waits for a handler's sign-off", async ({
 
 test("the instructions are read only", async ({ page }) => {
   await page.goto("/instructions");
-  await expect(page.getByLabel("Instructions")).toContainText(
-    "You are the UnderCover Agent.",
+  await expect(page.getByLabel("Running the queue")).toContainText(
+    "You work UnderCover Travel Insurance's queue",
+  );
+  await expect(page.getByLabel("Working a claim")).toContainText(
+    "You decide one travel insurance claim",
   );
   await expect(page.getByRole("textbox")).toHaveCount(0);
 });
