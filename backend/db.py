@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 from pathlib import Path
 
 from sqlalchemy import (
@@ -119,6 +120,7 @@ runs = Table(
 )
 
 _engine: Engine | None = None
+_engine_lock = threading.Lock()
 
 
 def read_json(name: str):
@@ -169,15 +171,20 @@ def seed(engine: Engine) -> None:
 
 
 def engine() -> Engine:
-    """Return the database engine, creating and seeding the database if it's new."""
+    """Return the database engine, creating and seeding the database if it's new.
+
+    Under a lock, so two first requests at once can't both seed a new database.
+    """
     global _engine  # noqa: PLW0603
-    if _engine is None:
-        path = Path(os.getenv("UNDERCOVER_DB", str(DEFAULT_DB)))
-        is_new = not path.exists()
-        _engine = create_engine(f"sqlite:///{path}")
-        if is_new:
-            seed(_engine)
-    return _engine
+    with _engine_lock:
+        if _engine is None:
+            path = Path(os.getenv("UNDERCOVER_DB", str(DEFAULT_DB)))
+            is_new = not path.exists()
+            new_engine = create_engine(f"sqlite:///{path}")
+            if is_new:
+                seed(new_engine)
+            _engine = new_engine
+        return _engine
 
 
 def reset() -> None:

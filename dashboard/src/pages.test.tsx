@@ -7,6 +7,7 @@ import {
   policy,
   renderAt,
   row,
+  run,
   stubApi,
 } from "./testing";
 
@@ -141,7 +142,7 @@ it("shows the instructions' Markdown as formatted text", async () => {
 
 function stepOf(
   step_id: number,
-  kind: "tool_call" | "tool_result" | "message",
+  kind: "tool_call" | "tool_result" | "message" | "error",
   name: string,
   content: string,
 ) {
@@ -197,4 +198,116 @@ it("shows an error page for an unknown claim", async () => {
   renderAt("/claims/CLM-0000");
   expect(await screen.findByText("Page not available")).toBeDefined();
   expect(screen.getByText("/api/claims/CLM-0000 not found")).toBeDefined();
+});
+
+it("shows the run's to-do list and its progress on the queue", async () => {
+  stubApi({ "/api/claims": [row], "/api/runs/current": run });
+  renderAt("/");
+  const todos = await screen.findByRole("list", { name: "To-do list" });
+  const items = within(todos).getAllByRole("listitem");
+  expect(items).toHaveLength(2);
+  expect(within(items[0]).getByText("Done")).toBeDefined();
+  expect(within(items[1]).getByText("To do")).toBeDefined();
+  expect(within(items[1]).getByText("Decide CLM-1002, baggage")).toBeDefined();
+  expect(screen.getByLabelText("Run progress").textContent).toBe("1 of 2 done");
+  expect(screen.getByText("Running")).toBeDefined();
+  expect(screen.getByText(/At most 5 claims/)).toBeDefined();
+});
+
+it("shows a finished run's summary as plain text", async () => {
+  stubApi({
+    "/api/claims": [row],
+    "/api/runs/current": {
+      ...run,
+      state: "finished",
+      summary: "**Two** decided.\n![x](https://example.com/x.png)",
+    },
+  });
+  renderAt("/");
+  const summary = await screen.findByLabelText("Run summary");
+  expect(summary.textContent).toBe(
+    "**Two** decided.\n![x](https://example.com/x.png)",
+  );
+  expect(document.querySelector("img")).toBeNull();
+  expect(screen.getByText("The last run")).toBeDefined();
+});
+
+it("shows no run panel before the first run", async () => {
+  stubApi({ "/api/claims": [row] });
+  renderAt("/");
+  await screen.findByRole("table", { name: "Claims" });
+  expect(screen.queryByRole("list", { name: "To-do list" })).toBeNull();
+});
+
+it("shows a run that is still planning", async () => {
+  stubApi({ "/api/claims": [row], "/api/runs/current": { ...run, todos: [] } });
+  renderAt("/");
+  expect(
+    await screen.findByText("The agent is planning its work."),
+  ).toBeDefined();
+});
+
+it("counts and shows a claim left for a handler", async () => {
+  stubApi({ "/api/claims": [{ ...row, state: "needs_handler" }] });
+  renderAt("/");
+  const table = await screen.findByRole("table", { name: "Claims" });
+  expect(within(table).getByText("Left for a handler")).toBeDefined();
+  expect(screen.getByLabelText("Left for a handler count").textContent).toBe(
+    "1",
+  );
+});
+
+it("shows the sections the agent read and its failures", async () => {
+  claimApi({
+    state: "needs_handler",
+    attempts: 2,
+    steps: [
+      stepOf(
+        1,
+        "tool_call",
+        "read_section",
+        '{"document":"manual","number":9}',
+      ),
+      stepOf(
+        2,
+        "tool_result",
+        "read_section",
+        '{"document":"manual","number":9,"title":"Repeat claims","text":"## 9."}',
+      ),
+      stepOf(
+        3,
+        "tool_result",
+        "read_section",
+        '{"document":"wording","number":3,"title":"Trip Delay","text":"## 3."}',
+      ),
+      stepOf(
+        4,
+        "tool_result",
+        "read_section",
+        '{"document":"manual","number":9,"title":"Repeat claims","text":"## 9."}',
+      ),
+      stepOf(5, "tool_result", "read_section", "Refused (404): no section 99"),
+      stepOf(6, "error", "agent", "ConnectionError: The provider timed out."),
+    ],
+  });
+  renderAt("/claims/CLM-1001");
+  const sections = await screen.findByRole("list", { name: "Sections read" });
+  expect(
+    within(sections)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual([
+    "Claims manual, 9. Repeat claims",
+    "Policy wording, 3. Trip Delay",
+  ]);
+  expect(
+    screen.getByText(
+      "The agent failed twice on this claim, so it is left for a handler.",
+    ),
+  ).toBeDefined();
+  const steps = within(screen.getByRole("list", { name: "Agent steps" }));
+  expect(steps.getByText("The agent failed")).toBeDefined();
+  expect(
+    steps.getByText("ConnectionError: The provider timed out."),
+  ).toBeDefined();
 });

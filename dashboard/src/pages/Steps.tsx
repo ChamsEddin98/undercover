@@ -14,23 +14,26 @@ import { JsonView } from "../JsonView";
 import { Markdown } from "../Markdown";
 import { brand, fontMono } from "../theme";
 
-type Look = "message" | "call" | "result" | "refused";
+type Look = "message" | "call" | "result" | "refused" | "error";
 
 const LOOK: Record<Look, { color: string; tag: string }> = {
   message: { color: brand.marigold, tag: "Agent" },
   call: { color: brand.cerulean, tag: "Call" },
   result: { color: brand.seaGreen, tag: "Result" },
   refused: { color: brand.raspberry, tag: "Refused" },
+  error: { color: brand.raspberry, tag: "Error" },
 };
 
 function lookOf(step: Step): Look {
   if (step.kind === "message") return "message";
+  if (step.kind === "error") return "error";
   if (step.kind === "tool_call") return "call";
   return step.content.startsWith("Refused") ? "refused" : "result";
 }
 
 function title(step: Step): string {
   if (step.kind === "message") return "The agent says";
+  if (step.kind === "error") return "The agent failed";
   const tool = label(step.name);
   return step.kind === "tool_call" ? `Calls ${tool}` : `Result from ${tool}`;
 }
@@ -69,7 +72,9 @@ function StepRow({ step }: Readonly<{ step: Step }>) {
   const { color, tag } = LOOK[look];
   const json = parseJson(step.content);
   const noArgs = step.kind === "tool_call" && step.content.trim() === "{}";
-  const [open, setOpen] = useState(look === "message" || look === "refused");
+  const [open, setOpen] = useState(
+    look === "message" || look === "refused" || look === "error",
+  );
   const hint = noArgs ? "No arguments" : preview(step, json);
 
   return (
@@ -117,7 +122,7 @@ function StepRow({ step }: Readonly<{ step: Step }>) {
               py: 0.25,
               borderRadius: 1,
               bgcolor: color,
-              color: look === "refused" ? "#FFFFFF" : brand.midnight,
+              color: color === brand.raspberry ? "#FFFFFF" : brand.midnight,
             }}
           >
             {tag}

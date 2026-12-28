@@ -1,12 +1,14 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import {
   getJson,
+  getJsonOrNull,
   postJson,
   type Claim,
   type ClaimRow,
   type Customer,
   type Handler,
   type Policy,
+  type Run,
 } from "./api";
 import { now } from "./live";
 
@@ -21,11 +23,16 @@ export interface ClaimData {
 export interface QueueData {
   loadedAt: number;
   claims: ClaimRow[];
+  run: Run | null;
 }
 
 export async function queueLoader(): Promise<QueueData> {
   const loadedAt = now();
-  return { loadedAt, claims: await getJson<ClaimRow[]>("/api/claims") };
+  const [claims, run] = await Promise.all([
+    getJson<ClaimRow[]>("/api/claims"),
+    getJsonOrNull<Run>("/api/runs/current"),
+  ]);
+  return { loadedAt, claims, run };
 }
 
 export async function claimLoader({

@@ -1,5 +1,5 @@
 import { createTheme } from "@mui/material/styles";
-import type { ClaimState, Decision } from "./api";
+import type { ClaimState, Decision, TodoStatus } from "./api";
 
 export const brand = {
   seaGreen: "#06D6A0",
@@ -90,6 +90,25 @@ export const stateColor: Record<
     label: "Waiting for sign-off",
   },
   waiting: { bg: brand.cerulean, fg: "#FFFFFF", label: "Waiting" },
+  needs_handler: {
+    bg: brand.raspberry,
+    fg: "#FFFFFF",
+    label: "Left for a handler",
+  },
+};
+
+export const todoColor: Record<
+  TodoStatus,
+  { bg: string; fg: string; label: string }
+> = {
+  todo: { bg: brand.cerulean, fg: "#FFFFFF", label: "To do" },
+  in_progress: { bg: brand.marigold, fg: brand.midnight, label: "In progress" },
+  done: { bg: brand.seaGreen, fg: brand.midnight, label: "Done" },
+  left_for_handler: {
+    bg: brand.raspberry,
+    fg: "#FFFFFF",
+    label: "Left for a handler",
+  },
 };
 
 export const decisionColor: Record<

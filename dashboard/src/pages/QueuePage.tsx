@@ -9,18 +9,20 @@ import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
-import type { ClaimRow, ClaimState } from "../api";
+import type { ClaimRow, ClaimState, Run } from "../api";
 import { DecisionChip, StateChip } from "../components";
 import { useLiveEvents } from "../live";
 import type { QueueData } from "../loaders";
 import { date, label, money } from "../format";
 import { fontMono, stateColor } from "../theme";
+import { RunPanel } from "./RunPanel";
 
 const STATES: ClaimState[] = [
   "waiting",
   "in_progress",
   "awaiting_signoff",
   "decided",
+  "needs_handler",
 ];
 
 function Counts({ claims }: Readonly<{ claims: ClaimRow[] }>) {
@@ -28,7 +30,7 @@ function Counts({ claims }: Readonly<{ claims: ClaimRow[] }>) {
     <Box
       sx={{
         display: "grid",
-        gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(4, 1fr)" },
+        gridTemplateColumns: { xs: "1fr 1fr", md: "repeat(5, 1fr)" },
         gap: 2,
         mb: 3,
       }}
@@ -60,25 +62,45 @@ function Counts({ claims }: Readonly<{ claims: ClaimRow[] }>) {
 }
 
 export function QueuePage() {
-  const { loadedAt, claims: loaded } = useLoaderData<QueueData>();
+  const {
+    loadedAt,
+    claims: loaded,
+    run: loadedRun,
+  } = useLoaderData<QueueData>();
   const revalidator = useRevalidator();
   const [updates, setUpdates] = useState<Record<string, ClaimRow>>({});
+  const [liveRun, setLiveRun] = useState<Run | null>(null);
   useLiveEvents(loadedAt, {
     claim_updated: (claim) => {
       setUpdates((current) => ({ ...current, [claim.claim_id]: claim }));
     },
+    run_updated: (run) => {
+      setLiveRun((current) =>
+        current && current.run_id > run.run_id ? current : run,
+      );
+    },
     reload: () => {
       setUpdates({});
+      setLiveRun(null);
       void revalidator.revalidate();
     },
   });
   const rows = loaded.map((claim) => updates[claim.claim_id] ?? claim);
+  const run =
+    liveRun && (!loadedRun || liveRun.run_id >= loadedRun.run_id)
+      ? liveRun
+      : loadedRun;
   return (
     <>
       <Typography variant="h1" sx={{ mb: 3 }}>
         Claims queue
       </Typography>
       <Counts claims={rows} />
+      {run && (
+        <Box sx={{ mb: 3 }}>
+          <RunPanel run={run} />
+        </Box>
+      )}
       <TableContainer component={Paper}>
         <Table aria-label="Claims">
           <TableHead>

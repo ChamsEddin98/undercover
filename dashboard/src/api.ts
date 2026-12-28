@@ -1,5 +1,5 @@
 export type ClaimState =
-  "waiting" | "in_progress" | "awaiting_signoff" | "decided";
+  "waiting" | "in_progress" | "awaiting_signoff" | "decided" | "needs_handler";
 
 export type Decision = "approve" | "decline" | "refer";
 
@@ -29,7 +29,7 @@ export interface ClaimDocument {
 export interface Step {
   step_id: number;
   claim_id: string;
-  kind: "tool_call" | "tool_result" | "message";
+  kind: "tool_call" | "tool_result" | "message" | "error";
   name: string;
   content: string;
   created_at: string;
@@ -49,6 +49,7 @@ export interface Claim extends ClaimRow {
   story: string;
   items: Item[];
   documents: ClaimDocument[];
+  attempts: number;
   reason: string | null;
   policy_section: string | null;
   steps: Step[];
@@ -87,6 +88,24 @@ export interface Customer {
   previous_claims: PreviousClaim[];
 }
 
+export type TodoStatus = "todo" | "in_progress" | "done" | "left_for_handler";
+
+export interface Todo {
+  claim_id: string;
+  text: string;
+  status: TodoStatus;
+}
+
+export interface Run {
+  run_id: number;
+  cap: number;
+  state: "running" | "finished" | "stopped";
+  todos: Todo[];
+  summary: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
 export interface Handler {
   handler_id: string;
   name: string;
@@ -109,6 +128,13 @@ async function check(response: Response, path: string): Promise<Response> {
 export async function getJson<T>(path: string): Promise<T> {
   const response = await check(await fetch(path), path);
   return (await response.json()) as T;
+}
+
+/** Like getJson, but null when there is nothing there yet (a 404). */
+export async function getJsonOrNull<T>(path: string): Promise<T | null> {
+  const response = await fetch(path);
+  if (response.status === 404) return null;
+  return (await (await check(response, path)).json()) as T;
 }
 
 export async function postJson<T>(path: string, body: object): Promise<T> {

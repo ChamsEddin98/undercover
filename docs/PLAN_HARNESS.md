@@ -160,11 +160,11 @@ Shows the run and its to-do list, the sections read, the new state, error steps 
 - **Claim page:** "Sections read", a list of each section the agent read, from its `read_section` steps. Error steps get their own color (Raspberry). The state "Left for a handler" is shown, with its count on the queue.
 - **Instructions page:** two parts, "Running the queue" and "Working a claim".
 
-- [ ] `npm run check:ts` passes, with vitest tests for the run panel, its live updates, the sections read and the new state
-- [ ] E2E: a run, to-do list and status changes posted through the API appear on the open queue page without a reload
-- [ ] E2E: a claim with `read_section` steps shows them under "Sections read"
-- [ ] E2E: a claim released twice shows "Left for a handler" on the queue and on its page
-- [ ] In the browser, the queue page, a claim page and the instructions page are checked in light and dark mode
+- [x] `npm run check:ts` passes, with vitest tests for the run panel, its live updates, the sections read and the new state
+- [x] E2E: a run, to-do list and status changes posted through the API appear on the open queue page without a reload
+- [x] E2E: a claim with `read_section` steps shows them under "Sections read"
+- [x] E2E: a claim released twice shows "Left for a handler" on the queue and on its page
+- [x] In the browser, the queue page, a claim page and the instructions page are checked in light and dark mode
 
 ## Phase 6: a real run and the handover
 

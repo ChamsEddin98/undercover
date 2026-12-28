@@ -1,7 +1,7 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { RouterProvider, createMemoryRouter } from "react-router";
 import { vi } from "vitest";
-import type { Claim, ClaimRow, Customer, Handler, Policy } from "./api";
+import type { Claim, ClaimRow, Customer, Handler, Policy, Run } from "./api";
 import { routes } from "./routes";
 
 export const row: ClaimRow = {
@@ -21,6 +21,7 @@ export const claim: Claim = {
   customer_id: "CUS-3001",
   incident_date: "2026-06-18",
   incident_location: "Rome, Italy",
+  attempts: 0,
   story: "My flight home from Rome was canceled.",
   items: [
     { description: "Airport hotel", category: "accommodation", amount: 420 },
@@ -68,6 +69,23 @@ export const customer: Customer = {
       amount_paid: 140,
     },
   ],
+};
+
+export const run: Run = {
+  run_id: 1,
+  cap: 5,
+  state: "running",
+  todos: [
+    {
+      claim_id: "CLM-1001",
+      text: "Decide CLM-1001, trip delay",
+      status: "done",
+    },
+    { claim_id: "CLM-1002", text: "Decide CLM-1002, baggage", status: "todo" },
+  ],
+  summary: null,
+  started_at: "2026-12-01T10:00:00+00:00",
+  finished_at: null,
 };
 
 export const handlers: Handler[] = [

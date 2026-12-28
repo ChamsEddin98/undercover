@@ -17,6 +17,7 @@ import {
   policy,
   renderAt,
   row,
+  run,
   stubApi,
 } from "./testing";
 
@@ -33,6 +34,11 @@ const step: Step = {
   content: "Reading the policy wording.",
   created_at: "2026-12-01T10:00:00+00:00",
 };
+
+/** How many times the queue page loaded its claims. */
+function queueLoads(fetchMock: ReturnType<typeof stubApi>): number {
+  return fetchMock.mock.calls.filter(([path]) => path === "/api/claims").length;
+}
 
 function claimApi(extra: Record<string, unknown> = {}) {
   return stubApi({
@@ -77,7 +83,7 @@ it("reloads the queue when the stream asks for it", async () => {
   await screen.findByRole("table", { name: "Claims" });
   (await opened()).emit("reload", {});
   await waitFor(() => {
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(queueLoads(fetchMock)).toBe(2);
   });
 });
 
@@ -176,7 +182,7 @@ it("opens a new connection and reloads when the stream goes quiet", async () => 
     live().onopen?.();
   });
   await waitFor(() => {
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(queueLoads(fetchMock)).toBe(2);
   });
   vi.useRealTimers();
 });
@@ -196,12 +202,31 @@ it("reconnects by itself when the browser gives up on the stream", async () => {
     vi.advanceTimersByTime(2_000);
   });
   expect(live()).not.toBe(first);
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(queueLoads(fetchMock)).toBe(1);
   act(() => {
     live().onopen?.();
   });
   await waitFor(() => {
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(queueLoads(fetchMock)).toBe(2);
   });
   vi.useRealTimers();
+});
+
+it("updates the run's to-do list as the agent works", async () => {
+  stubApi({ "/api/claims": [row] });
+  renderAt("/");
+  await screen.findByRole("table", { name: "Claims" });
+  const source = await opened();
+  source.emit("run_updated", { ...run, todos: [] });
+  expect(screen.getByText("The agent is planning its work.")).toBeDefined();
+  source.emit("run_updated", run);
+  expect(screen.getByLabelText("Run progress").textContent).toBe("1 of 2 done");
+  source.emit("run_updated", {
+    ...run,
+    todos: run.todos.map((todo) => ({ ...todo, status: "done" })),
+  });
+  expect(screen.getByLabelText("Run progress").textContent).toBe("2 of 2 done");
+  // An update about an older run never replaces the newer one.
+  source.emit("run_updated", { ...run, run_id: 0, todos: [] });
+  expect(screen.getByLabelText("Run progress").textContent).toBe("2 of 2 done");
 });

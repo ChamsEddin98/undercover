@@ -8,10 +8,18 @@ import TableRow from "@mui/material/TableRow";
 import Typography from "@mui/material/Typography";
 import { useState } from "react";
 import { Link, useLoaderData, useRevalidator } from "react-router";
-import type { Claim, Customer, Handler, Policy, Step } from "../api";
+import type {
+  Claim,
+  ClaimState,
+  Customer,
+  Handler,
+  Policy,
+  Step,
+} from "../api";
 import { DecisionChip, Panel, StateChip } from "../components";
 import { useLiveEvents } from "../live";
 import { date, label, money } from "../format";
+import { parseJson } from "../json";
 import type { ClaimData } from "../loaders";
 import { fontAccent, fontMono } from "../theme";
 import { SignOff } from "./SignOff";
@@ -28,6 +36,60 @@ function Fact({ name, value }: Readonly<{ name: string; value: string }>) {
   );
 }
 
+const NO_DECISION: Partial<Record<ClaimState, string>> = {
+  waiting: "The agent hasn't worked this claim yet.",
+  in_progress: "The agent is working on this claim.",
+  needs_handler:
+    "The agent failed twice on this claim, so it is left for a handler.",
+};
+
+const DOCUMENT_NAMES: Record<string, string> = {
+  wording: "Policy wording",
+  manual: "Claims manual",
+};
+
+interface SectionRead {
+  document: string;
+  number: number;
+  title: string;
+}
+
+/** The sections the agent read, from the results of its read_section calls. */
+function sectionsRead(steps: Step[]): SectionRead[] {
+  const read = new Map<string, SectionRead>();
+  for (const step of steps) {
+    if (step.kind !== "tool_result" || step.name !== "read_section") continue;
+    const section = parseJson(step.content) as Partial<SectionRead> | undefined;
+    if (section?.document && section.number && section.title) {
+      read.set(`${section.document} ${String(section.number)}`, {
+        document: section.document,
+        number: section.number,
+        title: section.title,
+      });
+    }
+  }
+  return [...read.values()];
+}
+
+function SectionsPanel({ steps }: Readonly<{ steps: Step[] }>) {
+  const read = sectionsRead(steps);
+  if (read.length === 0) return null;
+  return (
+    <Panel title="Sections read">
+      <Box component="ul" aria-label="Sections read" sx={{ m: 0, pl: 2.5 }}>
+        {read.map((section) => (
+          <li key={`${section.document} ${String(section.number)}`}>
+            <Typography variant="body2">
+              {DOCUMENT_NAMES[section.document] ?? section.document},{" "}
+              {section.number}. {section.title}
+            </Typography>
+          </li>
+        ))}
+      </Box>
+    </Panel>
+  );
+}
+
 function DecisionPanel({
   claim,
   handlers,
@@ -36,9 +98,7 @@ function DecisionPanel({
     return (
       <Panel title="Decision">
         <Typography color="text.secondary">
-          {claim.state === "waiting"
-            ? "The agent hasn't worked this claim yet."
-            : "The agent is working on this claim."}
+          {NO_DECISION[claim.state]}
         </Typography>
       </Panel>
     );
@@ -234,6 +294,7 @@ export function ClaimPage() {
           <DocumentsPanel claim={claim} />
         </Stack>
         <Stack sx={{ gap: 3 }}>
+          <SectionsPanel steps={steps} />
           <Steps steps={steps} working={claim.state === "in_progress"} />
           <PolicyPanel policy={policy} />
           <CustomerPanel customer={customer} />

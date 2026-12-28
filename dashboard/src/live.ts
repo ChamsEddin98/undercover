@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useRef } from "react";
-import type { ClaimRow, Step } from "./api";
+import type { ClaimRow, Run, Step } from "./api";
 
 export interface LiveEvents {
   claim_updated: ClaimRow;
   step_added: Step;
+  run_updated: Run;
   reload: Record<string, never>;
 }
 
@@ -18,7 +19,12 @@ export interface Live {
 
 export const LiveContext = createContext<Live | null>(null);
 
-export const TYPES: EventType[] = ["claim_updated", "step_added", "reload"];
+export const TYPES: EventType[] = [
+  "claim_updated",
+  "step_added",
+  "run_updated",
+  "reload",
+];
 
 function useLive(): Live {
   const live = useContext(LiveContext);
