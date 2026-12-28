@@ -130,13 +130,13 @@ Adds the sections, the facts and the two sets of instructions. Updates `docs/SPE
 
 Rebuilds the claim agent from the pilot's agent: new tools, the cached system prompt, the new model, middleware and the one-line reply.
 
-- [ ] `uv run pytest agent` passes. No test calls a model
-- [ ] The default model is `deepseek/deepseek-v4.1-flash` with low effort, and its calls ask for Alibaba, then DeepInfra, with no fallback. With `MODEL_NAME` set, there is no provider setting (a test checks both)
-- [ ] The system prompt is the same text for two different claims, and it does not contain either claim id (a test checks this)
-- [ ] A stub run on CLM-1001 reads two sections and the facts, then decides and pays. These steps are recorded on the claim, and the run returns the one-line reply
-- [ ] A stub model that raises an error on every call: the retries run, then the run raises. A stub that never stops calling tools is stopped by the call limit
-- [ ] The agent still reads nothing from `data/` directly (the pilot's test)
-- [ ] `uv run -m agent CLM-1005` still works one claim
+- [x] `uv run pytest agent` passes. No test calls a model
+- [x] The default model is `deepseek/deepseek-v4.1-flash` with low effort, and its calls ask for Alibaba, then DeepInfra, with no fallback. With `MODEL_NAME` set, there is no provider setting (a test checks both)
+- [x] The system prompt is the same text for two different claims, and it does not contain either claim id (a test checks this)
+- [x] A stub run on CLM-1001 reads two sections and the facts, then decides and pays. These steps are recorded on the claim, and the run returns the one-line reply
+- [x] A stub model that raises an error on every call: the retries run, then the run raises. A stub that never stops calling tools is stopped by the call limit
+- [x] The agent still reads nothing from `data/` directly (the pilot's test)
+- [x] `uv run -m agent CLM-1005` still works one claim
 
 ## Phase 4: the queue agent
 

@@ -1,4 +1,4 @@
-"""The UnderCover Agent."""
+"""The UnderCover Agent's claim agent: decides one claim from a clean start."""
 
 import json
 import os
@@ -8,6 +8,12 @@ from uuid import UUID
 import httpx
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    ModelCallLimitMiddleware,
+    ModelRetryMiddleware,
+    ToolRetryMiddleware,
+)
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import LLMResult
@@ -19,9 +25,18 @@ load_dotenv(override=True)
 
 BACKEND_URL = "http://127.0.0.1:8000"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "openai/gpt-6-luna"
+DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
+# Each provider keeps its own cache, so the default model's calls stay with these,
+# in this order. Alibaba's cached tokens cost a fiftieth of its normal input.
+PROVIDERS = ["alibaba", "deepinfra/fp8"]
+# The wording sections every claim needs, put in the system prompt so that its
+# start is the same for every claim and the provider can cache it.
+SHARED_SECTIONS = [1, 9, 10, 11, 12]
 # Long enough for a tool's JSON to reach the dashboard whole, to show as a tree.
 STEP_LENGTH = 20_000
+MODEL_CALL_LIMIT = 20
+RETRIES = 2
+RETRY_DELAY = 1.0
 
 
 def backend() -> httpx.Client:
@@ -39,17 +54,23 @@ def call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
     return response.text
 
 
+def get(path: str) -> Any:
+    """Read JSON from the backend, raising on any error."""
+    with backend() as client:
+        return client.get(path).raise_for_status().json()
+
+
 def tools_for(claim_id: str) -> list[BaseTool]:
-    """Return the agent's tools, bound to the one claim it is working.
+    """Return the claim agent's tools, bound to the one claim it is working.
 
     The model names no ids: the policy and customer come from the claim's own
     record, so text inside a claim can't steer the agent to another claim.
     """
-    claim = json.loads(call("GET", f"/api/claims/{claim_id}"))
+    claim = get(f"/api/claims/{claim_id}")
 
     @tool
     def get_claim() -> str:
-        """Get the claim: the customer's story, the items claimed and the documents."""
+        """Get the claim: the story, the items claimed and each document in full."""
         return json.dumps(
             {k: v for k, v in claim.items() if k not in ("steps", "payment")}
         )
@@ -65,9 +86,19 @@ def tools_for(claim_id: str) -> list[BaseTool]:
         return call("GET", f"/api/customers/{claim['customer_id']}")
 
     @tool
-    def get_policy_wording() -> str:
-        """Get the policy wording, the contract that decides every claim."""
-        return json.loads(call("GET", "/api/policy-wording"))["text"]
+    def get_claim_facts() -> str:
+        """Get the facts code calculated for the claim: dates, totals and limits."""
+        return call("GET", f"/api/claims/{claim_id}/facts")
+
+    @tool
+    def list_sections() -> str:
+        """List the numbered sections of the policy wording and the claims manual."""
+        return call("GET", "/api/documents")
+
+    @tool
+    def read_section(document: Literal["wording", "manual"], number: int) -> str:
+        """Read one numbered section of the policy wording or the claims manual."""
+        return call("GET", f"/api/documents/{document}/sections/{number}")
 
     @tool
     def record_decision(
@@ -95,7 +126,9 @@ def tools_for(claim_id: str) -> list[BaseTool]:
         get_claim,
         get_policy,
         get_customer,
-        get_policy_wording,
+        get_claim_facts,
+        list_sections,
+        read_section,
         record_decision,
         pay_claim,
     ]
@@ -145,23 +178,57 @@ class StepRecorder(BaseCallbackHandler):
 
 
 def model() -> ChatOpenAI:
-    """Return the model named in MODEL_NAME, or GPT-6 Luna by default."""
+    """Return the model named in MODEL_NAME, or DeepSeek V4.1 Flash by default.
+
+    Only the default model is held to its providers: they may not serve another.
+    """
     name = os.getenv("MODEL_NAME")
+    pinned = {"provider": {"order": PROVIDERS, "allow_fallbacks": False}}
     return ChatOpenAI(
         model=name or DEFAULT_MODEL,
         base_url=OPENROUTER_BASE_URL,
         api_key=SecretStr(os.environ["OPENROUTER_API_KEY"]),
         reasoning_effort=None if name else "low",
+        extra_body=None if name else pinned,
+        timeout=120,
     )
 
 
+def middleware() -> list[AgentMiddleware[Any, Any, Any]]:
+    """Retry the model and the tools, and stop an agent that goes in circles."""
+    return [
+        ModelRetryMiddleware(
+            max_retries=RETRIES, initial_delay=RETRY_DELAY, on_failure="error"
+        ),
+        ToolRetryMiddleware(
+            max_retries=RETRIES, initial_delay=RETRY_DELAY, on_failure="error"
+        ),
+        ModelCallLimitMiddleware(run_limit=MODEL_CALL_LIMIT, exit_behavior="error"),
+    ]
+
+
+def claim_prompt() -> str:
+    """Return the claim agent's system prompt, the same text for every claim."""
+    sections = [
+        get(f"/api/documents/wording/sections/{number}")["text"]
+        for number in SHARED_SECTIONS
+    ]
+    return "\n\n".join([get("/api/instructions")["claim"], *sections])
+
+
 def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
-    """Run the agent on one claim and return its final reply."""
+    """Run the claim agent on one claim and return its one-line reply.
+
+    Raises when the agent fails; the caller decides what happens to the claim.
+    """
+    system_prompt = claim_prompt()
     with backend() as client:
-        instructions = client.get("/api/instructions").raise_for_status().json()
         client.post(f"/api/claims/{claim_id}/start").raise_for_status()
     agent = create_agent(
-        llm or model(), tools=tools_for(claim_id), system_prompt=instructions["claim"]
+        llm or model(),
+        tools=tools_for(claim_id),
+        system_prompt=system_prompt,
+        middleware=middleware(),
     )
     result = agent.invoke(
         {"messages": [{"role": "user", "content": f"Please decide claim {claim_id}."}]},
@@ -175,5 +242,6 @@ def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
 
 def waiting_claims() -> list[str]:
     """Return the ids of the claims waiting in the queue."""
-    claims = json.loads(call("GET", "/api/claims"))
-    return [claim["claim_id"] for claim in claims if claim["state"] == "waiting"]
+    return [
+        claim["claim_id"] for claim in get("/api/claims") if claim["state"] == "waiting"
+    ]

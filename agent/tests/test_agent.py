@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
@@ -12,12 +13,24 @@ from backend.main import app
 
 client = TestClient(app)
 
+REPLY = "CLM-1001 | approve | $420.00 | why: covered by 3. Trip Delay | attention: none"
+
 
 class StubModel(GenericFakeChatModel):
     """A chat model that gives scripted replies in place of a real model."""
 
     def bind_tools(self, tools, **kwargs):
         return self
+
+
+class BrokenModel(StubModel):
+    """A chat model whose provider fails on every call."""
+
+    calls: int = 0
+
+    def _generate(self, *args, **kwargs):
+        self.calls += 1
+        raise ConnectionError("The provider timed out.")
 
 
 def stub(*replies: AIMessage) -> StubModel:
@@ -46,38 +59,49 @@ def decision(payout: float) -> dict:
 @pytest.fixture(autouse=True)
 def test_backend(monkeypatch):
     monkeypatch.setattr(main, "backend", lambda: TestClient(app))
+    monkeypatch.setattr(main, "RETRY_DELAY", 0)
 
 
-def test_run_decides_and_pays_a_claim():
+def test_run_looks_up_decides_and_pays_a_claim():
     llm = stub(
         calls(("get_claim", {})),
+        calls(("get_policy", {}), ("get_customer", {}), ("get_claim_facts", {})),
         calls(
-            ("get_policy", {}),
-            ("get_customer", {}),
-            ("get_policy_wording", {}),
+            ("read_section", {"document": "wording", "number": 3}),
+            ("read_section", {"document": "manual", "number": 10}),
         ),
         calls(("record_decision", decision(420))),
         calls(("pay_claim", {"amount": 420})),
-        AIMessage(content="Approved, $420.00."),
+        AIMessage(content=REPLY),
     )
-    assert main.run("CLM-1001", "thread-1", llm) == "Approved, $420.00."
+    assert main.run("CLM-1001", "thread-1", llm) == REPLY
     claim = client.get("/api/claims/CLM-1001").json()
     assert claim["state"] == "decided"
     assert claim["payment"]["amount"] == 420
-    steps = [(step["kind"], step["name"]) for step in claim["steps"]]
-    assert steps[:2] == [("tool_call", "get_claim"), ("tool_result", "get_claim")]
-    assert ("tool_result", "get_policy_wording") in steps
-    assert steps[-1] == ("message", "agent")
-    assert claim["steps"][-1]["content"] == "Approved, $420.00."
-    pay_call = next(s for s in claim["steps"] if s["name"] == "pay_claim")
-    assert json.loads(pay_call["content"]) == {"amount": 420}
+    results = {
+        step["name"]: step["content"]
+        for step in claim["steps"]
+        if step["kind"] == "tool_result"
+    }
+    assert "days_from_incident_to_claim" in results["get_claim_facts"]
+    reads = [
+        json.loads(step["content"])
+        for step in claim["steps"]
+        if step["kind"] == "tool_call" and step["name"] == "read_section"
+    ]
+    # Calls in one turn run at the same time, so they may arrive in either order.
+    assert sorted(reads, key=lambda read: read["number"]) == [
+        {"document": "wording", "number": 3},
+        {"document": "manual", "number": 10},
+    ]
+    assert claim["steps"][-1]["content"] == REPLY
 
 
 def test_the_agent_cannot_pay_over_the_limit():
     llm = stub(
         calls(("record_decision", decision(1500))),
         calls(("pay_claim", {"amount": 1500})),
-        AIMessage(content="Approved, $1,500.00, waiting for sign-off."),
+        AIMessage(content="CLM-1001 | approve | $1,500.00 | why: x | attention: x"),
     )
     main.run("CLM-1001", "thread-1", llm)
     claim = client.get("/api/claims/CLM-1001").json()
@@ -92,11 +116,43 @@ def test_tools_are_bound_to_one_claim():
     tools = {tool.name: tool for tool in main.tools_for("CLM-1001")}
     for tool in tools.values():
         assert "claim_id" not in tool.args
+    assert "get_policy_wording" not in tools
     claim = tools["get_claim"].invoke({})
     assert '"story"' in claim
+    assert '"content"' in claim
     assert '"steps"' not in claim
     assert '"POL-2001"' in tools["get_policy"].invoke({})
     assert '"CUS-3001"' in tools["get_customer"].invoke({})
+    assert "filed_within_90_days" in tools["get_claim_facts"].invoke({})
+    assert "Repeat claims" in tools["list_sections"].invoke({})
+    section = tools["read_section"].invoke({"document": "manual", "number": 9})
+    assert "third claim" in section
+    missing = tools["read_section"].invoke({"document": "manual", "number": 99})
+    assert missing.startswith("Refused (404)")
+
+
+def test_the_system_prompt_is_the_same_for_every_claim():
+    prompt = main.claim_prompt()
+    assert prompt == main.claim_prompt()
+    assert prompt.startswith("# UnderCover Agent: working a claim")
+    assert "## 9. General exclusions" in prompt
+    assert "## 12. Definitions" in prompt
+    assert "## 5. Baggage" not in prompt
+    assert "CLM-" not in prompt
+
+
+def test_a_failing_provider_is_retried_then_the_run_fails():
+    llm = BrokenModel(messages=iter([]))
+    with pytest.raises(ConnectionError):
+        main.run("CLM-1001", "thread-1", llm)
+    assert llm.calls == 1 + main.RETRIES
+
+
+def test_an_agent_going_in_circles_is_stopped(monkeypatch):
+    monkeypatch.setattr(main, "MODEL_CALL_LIMIT", 3)
+    llm = stub(*[calls(("get_claim", {})) for _ in range(10)])
+    with pytest.raises(ModelCallLimitExceededError):
+        main.run("CLM-1001", "thread-1", llm)
 
 
 def test_waiting_claims():
@@ -121,9 +177,17 @@ def test_the_agent_reads_no_files():
         assert "read_text" not in source
 
 
-def test_model_name(monkeypatch):
+def test_the_default_model_keeps_to_its_providers(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.delenv("MODEL_NAME", raising=False)
-    assert main.model().model_name == "openai/gpt-6-luna"
+    default = main.model()
+    assert default.model_name == "deepseek/deepseek-v4.1-flash"
+    assert default.reasoning_effort == "low"
+    assert default.extra_body == {
+        "provider": {"order": ["alibaba", "deepinfra/fp8"], "allow_fallbacks": False}
+    }
     monkeypatch.setenv("MODEL_NAME", "openrouter/free")
-    assert main.model().model_name == "openrouter/free"
+    chosen = main.model()
+    assert chosen.model_name == "openrouter/free"
+    assert chosen.extra_body is None
+    assert chosen.reasoning_effort is None
