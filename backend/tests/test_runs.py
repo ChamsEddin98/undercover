@@ -172,6 +172,13 @@ def test_a_late_worker_is_refused_everywhere():
     assert "late" not in [s["content"] for s in claim["steps"]]
 
 
+def test_a_claim_never_taken_has_no_lease_to_hold():
+    step = {"kind": "message", "name": "agent", "content": "x"}
+    refused = client.post(f"{CLAIM}/steps", json=step, headers={"Lease-Token": "0"})
+    assert refused.status_code == 409
+    assert client.get(CLAIM).json()["steps"] == []
+
+
 def test_a_write_needs_a_token():
     client.post(f"{CLAIM}/start")
     step = {"kind": "message", "name": "agent", "content": "x"}

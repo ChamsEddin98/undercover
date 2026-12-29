@@ -254,7 +254,12 @@ def hold(conn: Connection, claim_id: str, token: int) -> None:
     """
     result = conn.execute(
         update(db.claims)
-        .where(db.claims.c.claim_id == claim_id, db.claims.c.lease_token == token)
+        .where(
+            db.claims.c.claim_id == claim_id,
+            db.claims.c.lease_token == token,
+            # A claim never taken, or released, has no lease for anyone to hold.
+            db.claims.c.lease_expires_at.is_not(None),
+        )
         .values(lease_expires_at=lease_until())
     )
     if result.rowcount == 0:
