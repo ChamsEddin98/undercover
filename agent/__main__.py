@@ -9,6 +9,7 @@ import argparse
 import sys
 
 from agent import queue_agent
+from agent.logs import LOG_FILE, log_to_file
 from agent.main import waiting_claims
 
 
@@ -18,6 +19,7 @@ def main(args: list[str]) -> None:
     parser.add_argument("claim_ids", nargs="*", help="claims to work, one by one")
     parser.add_argument("--cap", type=int, help="the most claims a run works")
     options = parser.parse_args(args)
+    log_to_file(LOG_FILE)
     for claim_id in options.claim_ids:
         print(f"{claim_id}: working")
         print(queue_agent.work(claim_id))

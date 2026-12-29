@@ -22,6 +22,8 @@ from langchain_core.tools import BaseTool, tool
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
+from agent.logs import LOG
+
 load_dotenv(override=True)
 
 BACKEND_URL = "http://127.0.0.1:8000"
@@ -108,8 +110,10 @@ class Lease:
         while not self._stop.wait(RENEW_SECONDS):
             try:
                 reply = self.call("POST", f"/api/claims/{self.claim_id}/lease")
-            except httpx.HTTPError:
-                continue  # the next renewal tries again, well before the lease ends
+            except httpx.HTTPError as error:
+                # The next renewal tries again, well before the lease ends.
+                LOG.warning("lease on %s not renewed: %r", self.claim_id, error)
+                continue
             if reply.startswith("Refused"):
                 self.lost = True
                 return

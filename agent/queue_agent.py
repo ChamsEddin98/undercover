@@ -2,10 +2,12 @@
 
 import json
 import threading
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Literal
 from uuid import uuid4
 
+import httpx
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -19,6 +21,7 @@ from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel
 
 from agent import main
+from agent.logs import LOG
 
 # How many claims are worked at the same time.
 CONCURRENCY = 3
@@ -26,6 +29,13 @@ CONCURRENCY = 3
 MISSED_CHECKS = 3
 
 ClaimModels = Callable[[str], BaseChatModel]
+
+# How a claim's state reads in a line for the queue agent.
+STANDING = {
+    "waiting": "back in the queue",
+    "needs_handler": "left for a handler",
+    "awaiting_signoff": "decided, waiting for sign-off",
+}
 
 
 class TodoItem(BaseModel):
@@ -41,50 +51,93 @@ def outcome(claim: dict[str, Any]) -> str:
     return "todo" if claim["state"] == "waiting" else "done"
 
 
+def failure_note(claim_id: str, error: Exception) -> str:
+    """Log a failure in full, and return a short note that is safe to show.
+
+    The note has the error's type, the HTTP status if there is one, and a ref to
+    the full error in the agent's log, never the error's own text.
+    """
+    ref = uuid4().hex[:8]
+    LOG.error("%s failed, ref %s", claim_id, ref, exc_info=error)
+    status = (
+        f" {error.response.status_code}"
+        if isinstance(error, httpx.HTTPStatusError)
+        else ""
+    )
+    return f"{type(error).__name__}{status} (ref {ref} in logs/agent.log)"
+
+
+def report(claim: dict[str, Any]) -> str:
+    """Say where a claim stands, from its record alone.
+
+    This is all the queue agent learns about a claim: the claim agent's own
+    words never reach it, so text inside one claim can't steer the run.
+    """
+    parts = [claim["claim_id"], STANDING.get(claim["state"], claim["state"])]
+    if claim["decision"]:
+        parts += [claim["decision"], f"${claim['payout']:,.2f}"]
+    return " | ".join(parts)
+
+
 def work(claim_id: str, llm: BaseChatModel | None = None) -> str:
     """Work one claim with a fresh claim agent, and put right what fails.
 
     A claim that fails before its decision is released: back in the queue, or
     left for a handler. An approval within the limit that went unpaid is paid.
     Both go with this worker's lease, so they happen only while it still holds
-    the claim: a claim someone else took is never touched. Returns the claim
-    agent's one-line reply, or a line saying what went wrong.
+    the claim: a claim someone else took is never touched. Returns a line, built
+    from the claim's record, saying where the claim stands.
     """
     lease = main.Lease(claim_id)
     failure = ""
     try:
-        reply = main.run(lease, f"{claim_id}-{uuid4().hex[:8]}", llm)
+        main.run(lease, f"{claim_id}-{uuid4().hex[:8]}", llm)
     except main.NotWaiting as refused:
         return f"Refused: {refused}"
     except Exception as error:  # any failure is put right below
-        reply = None
-        failure = f"{type(error).__name__}: {error}"[:500]
+        failure = failure_note(claim_id, error)
     if lease.token is None:
         return f"{claim_id} | failed before starting: {failure} | still waiting"
     claim = main.get(f"/api/claims/{claim_id}")
     if claim["state"] == "in_progress" and claim["decision"] == "approve":
-        lease.call(
+        paid = lease.call(
             "POST", f"/api/claims/{claim_id}/payment", {"amount": claim["payout"]}
         )
-    if reply is not None:
-        return reply
+        if not paid.startswith("Refused"):
+            claim = json.loads(paid)
+    if not failure:
+        return report(claim)
     if claim["decision"] is None:
         released = lease.call(
             "POST", f"/api/claims/{claim_id}/release", {"error": failure}
         )
         if released.startswith("Refused"):
             return f"{claim_id} | failed: {failure} | another worker holds it now"
-        claim = json.loads(released)
-        where = (
-            "left for a handler"
-            if claim["state"] == "needs_handler"
-            else "back in the queue"
-        )
-        return f"{claim_id} | failed: {failure} | {where}"
-    return (
-        f"{claim_id} | {claim['decision']} | ${claim['payout']:,.2f} | "
-        f"why: {claim['reason']} | attention: the agent failed after deciding"
-    )
+        return f"{report(json.loads(released))} | failed: {failure}"
+    return f"{report(claim)} | the agent failed after deciding: {failure}"
+
+
+def summary(claims: list[dict[str, Any]]) -> str:
+    """Write the run's summary for the handlers, in code, from the claims' records."""
+    decisions = Counter(claim["decision"] for claim in claims)
+    left = sum(claim["state"] == "needs_handler" for claim in claims)
+    paid = sum(claim["payment"]["amount"] for claim in claims if claim["payment"])
+    lines = [
+        f"Approved {decisions['approve']}, declined {decisions['decline']}, "
+        f"referred {decisions['refer']}, left for a handler {left}, "
+        f"total paid ${paid:,.2f}"
+    ]
+    for claim in claims:
+        if claim["state"] == "awaiting_signoff":
+            lines.append(
+                f"{claim['claim_id']}: approved at ${claim['payout']:,.2f}, "
+                "waiting for a handler's sign-off"
+            )
+        elif claim["decision"] == "refer":
+            lines.append(f"{claim['claim_id']}: referred to a handler")
+        elif claim["state"] == "needs_handler":
+            lines.append(f"{claim['claim_id']}: failed twice, left for a handler")
+    return "\n".join(lines)
 
 
 class QueueRun:
@@ -101,6 +154,14 @@ class QueueRun:
         self.todos: list[dict[str, str]] = []
         self.finished = False
         self.lock = threading.Lock()
+
+    def finish(self) -> str:
+        """Finish the run with a summary written in code from its claims' records."""
+        claims = [main.get(f"/api/claims/{claim_id}") for claim_id in self.taken]
+        finish = {"summary": summary(claims)}
+        result = main.call("POST", f"/api/runs/{self.run_id}/finish", finish)
+        self.finished = not result.startswith("Refused")
+        return result
 
     def save_todos(self) -> None:
         main.call("PUT", f"/api/runs/{self.run_id}/todos", {"items": self.todos})
@@ -189,11 +250,9 @@ class QueueRun:
                     self.working.discard(claim_id)
 
         @tool
-        def finish_run(summary: str) -> str:
-            """Finish the run with a short summary for the claims handlers."""
-            finish = {"summary": summary}
-            result = main.call("POST", f"/api/runs/{self.run_id}/finish", finish)
-            self.finished = not result.startswith("Refused")
+        def finish_run() -> str:
+            """Finish the run; code writes the summary for the claims handlers."""
+            result = self.finish()
             return "The run is finished." if self.finished else result
 
         return [list_waiting_claims, write_todos, work_claim, finish_run]
@@ -219,7 +278,7 @@ class MissedClaims(AgentMiddleware):
                 f"waiting: {', '.join(missed)}. Work them, then call finish_run."
             )
         else:
-            note = "Every claim is worked. Call finish_run with the summary."
+            note = "Every claim is worked. Call finish_run."
         return {"messages": [HumanMessage(note)], "jump_to": "model"}
 
 
@@ -241,11 +300,10 @@ def run_queue(
         system_prompt=main.get("/api/instructions")["queue"],
         middleware=middleware,
     )
-    result = agent.invoke(
+    agent.invoke(
         {"messages": [{"role": "user", "content": "Please work the queue."}]},
         config={"max_concurrency": CONCURRENCY},
     )
     if not queue_run.finished:
-        summary = result["messages"][-1].text or "The run ended without a summary."
-        main.call("POST", f"/api/runs/{queue_run.run_id}/finish", {"summary": summary})
+        queue_run.finish()
     return main.get("/api/runs/current")["summary"]
