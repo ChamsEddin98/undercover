@@ -2,11 +2,11 @@
 
 import asyncio
 from collections.abc import AsyncIterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field
 from sqlalchemy import ColumnElement, Connection, Table, insert, select, update
@@ -19,8 +19,14 @@ PAYOUT_LIMIT = db.read_json("company.json")["payout_approval_limit"]
 PING_SECONDS = 15
 # A claim that fails this many times is left for a handler.
 MAX_ATTEMPTS = 2
+# How long a worker holds a claim without renewing; after that it counts as gone.
+LEASE_SECONDS = 120
 
 app = FastAPI(title="UnderCover")
+
+
+# The current lease token, which every write about a claim must carry.
+LeaseToken = Annotated[int, Header(alias="Lease-Token")]
 
 
 class StepIn(BaseModel):
@@ -234,6 +240,30 @@ def now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def lease_until() -> str:
+    """Return when a lease taken or renewed now runs out."""
+    later = datetime.now(UTC) + timedelta(seconds=LEASE_SECONDS)
+    return later.isoformat(timespec="seconds")
+
+
+def hold(conn: Connection, claim_id: str, token: int) -> None:
+    """Check that token is the claim's current lease, and renew the lease.
+
+    The check and the renewal are one UPDATE, so a worker whose lease was taken
+    over, or released, can never write about the claim again.
+    """
+    result = conn.execute(
+        update(db.claims)
+        .where(db.claims.c.claim_id == claim_id, db.claims.c.lease_token == token)
+        .values(lease_expires_at=lease_until())
+    )
+    if result.rowcount == 0:
+        full_claim(conn, claim_id)
+        raise HTTPException(
+            409, f"Lease {token} on {claim_id} is no longer current: stop working it"
+        )
+
+
 def move(
     conn: Connection,
     claim_id: str,
@@ -286,13 +316,31 @@ def pay(
 
 @app.post("/api/claims/{claim_id}/start", operation_id="start_claim")
 def start_claim(claim_id: str) -> dict[str, Any]:
-    """Mark a waiting claim as in progress, before the agent works it."""
+    """Take a waiting claim to work it, with a new lease token for every write."""
     with db.engine().begin() as conn:
         claim = full_claim(conn, claim_id)
         if claim["state"] != "waiting":
             raise HTTPException(409, f"{claim_id} is {claim['state']}, not waiting")
-        move(conn, claim_id, "waiting", state="in_progress")
+        move(
+            conn,
+            claim_id,
+            "waiting",
+            state="in_progress",
+            lease_token=db.claims.c.lease_token + 1,
+            lease_expires_at=lease_until(),
+        )
     return publish_claim(claim_id)
+
+
+@app.post("/api/claims/{claim_id}/lease", operation_id="renew_lease")
+def renew_lease(claim_id: str, token: LeaseToken) -> dict[str, Any]:
+    """Renew the lease on a claim, to show the worker holding it is still alive."""
+    with db.engine().begin() as conn:
+        hold(conn, claim_id, token)
+        expires = conn.execute(
+            select(db.claims.c.lease_expires_at).where(db.claims.c.claim_id == claim_id)
+        ).scalar_one()
+    return {"claim_id": claim_id, "lease_token": token, "lease_expires_at": expires}
 
 
 def add_step(conn: Connection, claim_id: str, step: StepIn) -> dict[str, Any]:
@@ -305,10 +353,10 @@ def add_step(conn: Connection, claim_id: str, step: StepIn) -> dict[str, Any]:
 
 
 @app.post("/api/claims/{claim_id}/steps", operation_id="record_step")
-def record_step(claim_id: str, step: StepIn) -> dict[str, Any]:
+def record_step(claim_id: str, step: StepIn, token: LeaseToken) -> dict[str, Any]:
     """Record one step the agent took on a claim."""
     with db.engine().begin() as conn:
-        full_claim(conn, claim_id)
+        hold(conn, claim_id, token)
         saved = add_step(conn, claim_id, step)
     events.bus.publish("step_added", saved)
     return saved
@@ -317,6 +365,7 @@ def record_step(claim_id: str, step: StepIn) -> dict[str, Any]:
 def release(conn: Connection, claim_id: str, error: str) -> dict[str, Any]:
     """Put an undecided claim back in the queue, or leave it for a handler.
 
+    The lease token goes up, so the worker that held the claim can't write again.
     Returns the error step, to publish once committed.
     """
     claim = full_claim(conn, claim_id)
@@ -329,27 +378,35 @@ def release(conn: Connection, claim_id: str, error: str) -> dict[str, Any]:
         db.claims.c.decision.is_(None),
         state=state,
         attempts=attempts,
+        lease_token=db.claims.c.lease_token + 1,
+        lease_expires_at=None,
     )
     return add_step(conn, claim_id, StepIn(kind="error", name="agent", content=error))
 
 
 @app.post("/api/claims/{claim_id}/release", operation_id="release_claim")
-def release_claim(claim_id: str, release_in: ReleaseIn) -> dict[str, Any]:
+def release_claim(
+    claim_id: str, release_in: ReleaseIn, token: LeaseToken
+) -> dict[str, Any]:
     """Put a claim that failed before its decision back in the queue, or leave it."""
     with db.engine().begin() as conn:
+        hold(conn, claim_id, token)
         step = release(conn, claim_id, release_in.error)
     events.bus.publish("step_added", step)
     return publish_claim(claim_id)
 
 
 @app.post("/api/claims/{claim_id}/decision", operation_id="record_decision")
-def record_decision(claim_id: str, decision: DecisionIn) -> dict[str, Any]:
+def record_decision(
+    claim_id: str, decision: DecisionIn, token: LeaseToken
+) -> dict[str, Any]:
     """Record the decision on a claim: approve with a payout, decline or refer."""
     if decision.decision != "approve" and decision.payout != 0:
         raise HTTPException(422, "Only an approval carries a payout")
     if decision.decision == "approve" and decision.payout == 0:
         raise HTTPException(422, "An approval carries a payout")
     with db.engine().begin() as conn:
+        hold(conn, claim_id, token)
         claim = full_claim(conn, claim_id)
         if claim["state"] != "in_progress" or claim["decision"]:
             raise HTTPException(409, f"{claim_id} is not open for a decision")
@@ -371,9 +428,10 @@ def record_decision(claim_id: str, decision: DecisionIn) -> dict[str, Any]:
 
 
 @app.post("/api/claims/{claim_id}/payment", operation_id="pay_claim")
-def pay_claim(claim_id: str, payment: PaymentIn) -> dict[str, Any]:
+def pay_claim(claim_id: str, payment: PaymentIn, token: LeaseToken) -> dict[str, Any]:
     """Pay an approved claim its payout; over the limit, a handler pays on sign-off."""
     with db.engine().begin() as conn:
+        hold(conn, claim_id, token)
         claim = full_claim(conn, claim_id)
         if claim["decision"] != "approve":
             raise HTTPException(409, f"{claim_id} is not approved")
@@ -440,35 +498,38 @@ def change_run(run_id: int, **values: Any) -> dict[str, Any]:
 
 
 def stop_runs(conn: Connection) -> tuple[list[int], list[str], list[dict[str, Any]]]:
-    """Stop the runs left running, and release their claims still undecided.
+    """Stop the runs left running, and release the undecided claims whose lease ran out.
 
-    Returns the stopped runs, the released claims and their error steps.
+    A claim whose lease is still current has a worker alive on it, so it is left
+    alone, even when its run is stopped. Returns the stopped runs, the released
+    claims and their error steps.
     """
     stopped = conn.execute(select(db.runs).where(db.runs.c.state == "running")).all()
-    released, steps = [], []
     for run in stopped:
         conn.execute(
             update(db.runs)
             .where(db.runs.c.run_id == run.run_id)
             .values(state="stopped", finished_at=now())
         )
-        claim_ids = {todo["claim_id"] for todo in run.todos}
-        stuck = conn.execute(
-            select(db.claims.c.claim_id).where(
-                db.claims.c.claim_id.in_(claim_ids),
-                db.claims.c.state == "in_progress",
-                db.claims.c.decision.is_(None),
-            )
-        ).scalars()
-        for claim_id in stuck:
-            steps.append(release(conn, claim_id, "The run stopped before a decision."))
-            released.append(claim_id)
+    expired = conn.execute(
+        select(db.claims.c.claim_id).where(
+            db.claims.c.state == "in_progress",
+            db.claims.c.decision.is_(None),
+            db.claims.c.lease_expires_at < now(),
+        )
+    ).scalars()
+    released, steps = [], []
+    for claim_id in expired:
+        steps.append(
+            release(conn, claim_id, "The worker went silent before a decision.")
+        )
+        released.append(claim_id)
     return [run.run_id for run in stopped], released, steps
 
 
 @app.post("/api/runs", operation_id="start_run")
 def start_run(run: RunIn) -> dict[str, Any]:
-    """Start a run of the queue that works at most cap claims, stopping any left."""
+    """Start a run of at most cap claims; stop old runs and free silent claims."""
     with db.engine().begin() as conn:
         stopped, released, steps = stop_runs(conn)
         run_id = conn.execute(

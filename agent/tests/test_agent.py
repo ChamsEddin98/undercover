@@ -1,13 +1,18 @@
 import json
+import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from sqlalchemy import update
 
 from agent import main
+from backend import db
+from backend import main as backend_main
 from backend.main import app
 
 client = TestClient(app)
@@ -57,7 +62,11 @@ def decision(payout: float) -> dict:
 
 @pytest.fixture(autouse=True)
 def test_backend(monkeypatch):
-    monkeypatch.setattr(main, "backend", lambda: TestClient(app))
+    monkeypatch.setattr(
+        main,
+        "backend",
+        lambda token=None: TestClient(app, headers=main.lease_headers(token)),
+    )
     monkeypatch.setattr(main, "RETRY_DELAY", 0)
 
 
@@ -73,7 +82,7 @@ def test_run_looks_up_decides_and_pays_a_claim():
         calls(("pay_claim", {"amount": 420})),
         AIMessage(content=REPLY),
     )
-    assert main.run("CLM-1001", "thread-1", llm) == REPLY
+    assert main.run(main.Lease("CLM-1001"), "thread-1", llm) == REPLY
     claim = client.get("/api/claims/CLM-1001").json()
     assert claim["state"] == "decided"
     assert claim["payment"]["amount"] == 420
@@ -102,7 +111,7 @@ def test_the_agent_cannot_pay_over_the_limit():
         calls(("pay_claim", {"amount": 1500})),
         AIMessage(content="CLM-1001 | approve | $1,500.00 | why: x | attention: x"),
     )
-    main.run("CLM-1001", "thread-1", llm)
+    main.run(main.Lease("CLM-1001"), "thread-1", llm)
     claim = client.get("/api/claims/CLM-1001").json()
     assert claim["state"] == "awaiting_signoff"
     assert claim["payment"] is None
@@ -112,7 +121,9 @@ def test_the_agent_cannot_pay_over_the_limit():
 
 
 def test_tools_are_bound_to_one_claim():
-    tools = {tool.name: tool for tool in main.tools_for("CLM-1001")}
+    lease = main.Lease("CLM-1001")
+    lease.take()
+    tools = {tool.name: tool for tool in main.tools_for(lease)}
     for tool in tools.values():
         assert "claim_id" not in tool.args
     assert "get_policy_wording" not in tools
@@ -120,6 +131,7 @@ def test_tools_are_bound_to_one_claim():
     assert '"story"' in claim
     assert '"content"' in claim
     assert '"steps"' not in claim
+    assert "lease_token" not in claim
     assert '"POL-2001"' in tools["get_policy"].invoke({})
     assert '"CUS-3001"' in tools["get_customer"].invoke({})
     assert "filed_within_90_days" in tools["get_claim_facts"].invoke({})
@@ -143,7 +155,7 @@ def test_the_system_prompt_is_the_same_for_every_claim():
 def test_a_failing_provider_is_retried_then_the_run_fails():
     llm = BrokenModel(messages=iter([]))
     with pytest.raises(ConnectionError):
-        main.run("CLM-1001", "thread-1", llm)
+        main.run(main.Lease("CLM-1001"), "thread-1", llm)
     assert llm.calls == 1 + main.RETRIES
 
 
@@ -151,7 +163,7 @@ def test_an_agent_going_in_circles_is_stopped(monkeypatch):
     monkeypatch.setattr(main, "MODEL_CALL_LIMIT", 3)
     llm = stub(*[calls(("get_claim", {})) for _ in range(10)])
     with pytest.raises(ModelCallLimitExceededError):
-        main.run("CLM-1001", "thread-1", llm)
+        main.run(main.Lease("CLM-1001"), "thread-1", llm)
 
 
 def test_waiting_claims():
@@ -180,3 +192,52 @@ def test_the_default_model_keeps_to_its_providers(monkeypatch):
     assert chosen.model_name == "openrouter/free"
     assert chosen.extra_body is None
     assert chosen.reasoning_effort is None
+
+
+def expire(claim_id: str) -> None:
+    """Make a claim's lease run out, as if its worker went silent."""
+    with db.engine().begin() as conn:
+        conn.execute(
+            update(db.claims)
+            .where(db.claims.c.claim_id == claim_id)
+            .values(lease_expires_at="2000-01-01T00:00:00+00:00")
+        )
+
+
+def test_the_lease_is_renewed_while_the_agent_works(monkeypatch):
+    monkeypatch.setattr(main, "RENEW_SECONDS", 0.01)
+    lease = main.Lease("CLM-1001")
+    lease.take()
+    expire("CLM-1001")
+    with lease:
+        time.sleep(0.2)
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert claim["lease_expires_at"] > backend_main.now()
+    assert not lease.lost
+
+
+def test_a_lease_taken_over_is_noticed(monkeypatch):
+    monkeypatch.setattr(main, "RENEW_SECONDS", 0.01)
+    lease = main.Lease("CLM-1001")
+    lease.take()
+    lease.call("POST", "/api/claims/CLM-1001/release", {"error": "x"})
+    with lease:
+        time.sleep(0.2)
+    assert lease.lost
+
+
+def test_a_renewal_that_cannot_reach_the_backend_is_tried_again(monkeypatch):
+    monkeypatch.setattr(main, "RENEW_SECONDS", 0.01)
+    lease = main.Lease("CLM-1001")
+    lease.take()
+    tries = []
+
+    def unreachable(*args, **kwargs):
+        tries.append(1)
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(lease, "call", unreachable)
+    with lease:
+        time.sleep(0.2)
+    assert len(tries) > 1
+    assert not lease.lost

@@ -1,14 +1,16 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
+import { take } from "./lease";
+
 async function decide(
   request: APIRequestContext,
   claimId: string,
   decision: string,
   payout: number,
 ) {
-  const claim = `/api/claims/${claimId}`;
-  expect((await request.post(`${claim}/start`)).ok()).toBe(true);
-  const response = await request.post(`${claim}/decision`, {
+  const lease = await take(request, claimId);
+  const response = await request.post(`/api/claims/${claimId}/decision`, {
+    headers: lease,
     data: {
       decision,
       payout,
@@ -17,6 +19,7 @@ async function decide(
     },
   });
   expect(response.ok()).toBe(true);
+  return lease;
 }
 
 test("the queue lists the claims and opens one", async ({ page }) => {
@@ -37,13 +40,15 @@ test("steps and decisions appear live, without a reload", async ({
   await expect(page.getByRole("status")).toHaveText("Live");
   await expect(page.getByText("No steps yet.")).toBeVisible();
 
-  expect((await request.post("/api/claims/CLM-1004/start")).ok()).toBe(true);
+  const lease = await take(request, "CLM-1004");
   await request.post("/api/claims/CLM-1004/steps", {
+    headers: lease,
     data: { kind: "message", name: "agent", content: "Reading the wording." },
   });
   await expect(page.getByText("Reading the wording.")).toBeVisible();
 
   await request.post("/api/claims/CLM-1004/decision", {
+    headers: lease,
     data: {
       decision: "decline",
       payout: 0,
@@ -67,8 +72,9 @@ test("a payout over $1,000 waits for a handler's sign-off", async ({
   page,
   request,
 }) => {
-  await decide(request, "CLM-1003", "approve", 1500);
+  const lease = await decide(request, "CLM-1003", "approve", 1500);
   const refused = await request.post("/api/claims/CLM-1003/payment", {
+    headers: lease,
     data: { amount: 1500 },
   });
   expect(refused.status()).toBe(403);

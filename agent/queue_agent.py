@@ -46,33 +46,39 @@ def work(claim_id: str, llm: BaseChatModel | None = None) -> str:
 
     A claim that fails before its decision is released: back in the queue, or
     left for a handler. An approval within the limit that went unpaid is paid.
-    Only a call that started the claim does either, so a claim someone else is
-    working is never touched. Returns the claim agent's one-line reply, or a line
-    saying what went wrong.
+    Both go with this worker's lease, so they happen only while it still holds
+    the claim: a claim someone else took is never touched. Returns the claim
+    agent's one-line reply, or a line saying what went wrong.
     """
+    lease = main.Lease(claim_id)
     failure = ""
     try:
-        reply = main.run(claim_id, f"{claim_id}-{uuid4().hex[:8]}", llm)
+        reply = main.run(lease, f"{claim_id}-{uuid4().hex[:8]}", llm)
     except main.NotWaiting as refused:
         return f"Refused: {refused}"
     except Exception as error:  # any failure is put right below
         reply = None
         failure = f"{type(error).__name__}: {error}"[:500]
+    if lease.token is None:
+        return f"{claim_id} | failed before starting: {failure} | still waiting"
     claim = main.get(f"/api/claims/{claim_id}")
     if claim["state"] == "in_progress" and claim["decision"] == "approve":
-        main.call(
+        lease.call(
             "POST", f"/api/claims/{claim_id}/payment", {"amount": claim["payout"]}
         )
     if reply is not None:
         return reply
     if claim["decision"] is None:
-        claim = json.loads(
-            main.call("POST", f"/api/claims/{claim_id}/release", {"error": failure})
+        released = lease.call(
+            "POST", f"/api/claims/{claim_id}/release", {"error": failure}
         )
+        if released.startswith("Refused"):
+            return f"{claim_id} | failed: {failure} | another worker holds it now"
+        claim = json.loads(released)
         where = (
             "left for a handler"
             if claim["state"] == "needs_handler"
-            else ("back in the queue")
+            else "back in the queue"
         )
         return f"{claim_id} | failed: {failure} | {where}"
     return (

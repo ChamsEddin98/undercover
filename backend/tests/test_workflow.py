@@ -8,6 +8,8 @@ from backend.main import app
 client = TestClient(app)
 
 CLAIM = "/api/claims/CLM-1001"
+# The lease token a claim gets the first time it is taken.
+LEASE = {"Lease-Token": "1"}
 
 
 def decide(decision: str, payout: float, claim: str = CLAIM):
@@ -19,11 +21,12 @@ def decide(decision: str, payout: float, claim: str = CLAIM):
             "reason": "The delay is covered under Trip Delay.",
             "policy_section": "3. Trip Delay",
         },
+        headers=LEASE,
     )
 
 
 def pay(amount: float, claim: str = CLAIM):
-    return client.post(f"{claim}/payment", json={"amount": amount})
+    return client.post(f"{claim}/payment", json={"amount": amount}, headers=LEASE)
 
 
 @pytest.fixture
@@ -38,7 +41,9 @@ def test_start_only_a_waiting_claim(started):
 def test_steps_are_kept_in_order(started):
     for name in ["get_claim", "get_policy"]:
         response = client.post(
-            f"{CLAIM}/steps", json={"kind": "tool_call", "name": name, "content": "{}"}
+            f"{CLAIM}/steps",
+            json={"kind": "tool_call", "name": name, "content": "{}"},
+            headers=LEASE,
         )
         assert response.status_code == 200
     steps = client.get(CLAIM).json()["steps"]
@@ -49,6 +54,7 @@ def test_step_on_unknown_claim():
     response = client.post(
         "/api/claims/CLM-0000/steps",
         json={"kind": "message", "name": "agent", "content": "hi"},
+        headers=LEASE,
     )
     assert response.status_code == 404
 
@@ -129,6 +135,7 @@ def test_decisions_that_are_refused(started):
     response = client.post(
         f"{CLAIM}/decision",
         json={"decision": "refer", "payout": 0, "reason": "", "policy_section": "3"},
+        headers=LEASE,
     )
     assert response.status_code == 422
     assert decide("refer", 0).status_code == 200
@@ -141,7 +148,9 @@ def test_decision_needs_a_claim_in_progress():
 
 def test_changes_are_published_in_order(started):
     client.post(
-        f"{CLAIM}/steps", json={"kind": "message", "name": "agent", "content": "x"}
+        f"{CLAIM}/steps",
+        json={"kind": "message", "name": "agent", "content": "x"},
+        headers=LEASE,
     )
     decide("approve", 420)
     pay(420)

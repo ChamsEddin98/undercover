@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 from typing import Any, Literal
 from uuid import UUID
 
@@ -37,16 +38,28 @@ STEP_LENGTH = 20_000
 MODEL_CALL_LIMIT = 20
 RETRIES = 2
 RETRY_DELAY = 1.0
+# How often a worker renews its lease on a claim. The backend's lease lasts 120
+# seconds, so a few renewals can fail before anyone takes the claim over.
+RENEW_SECONDS = 30.0
+# The fields of a claim about its lease: for the code, not for the model.
+LEASE_FIELDS = ("lease_token", "lease_expires_at")
 
 
-def backend() -> httpx.Client:
-    """Return a client for the UnderCover backend."""
-    return httpx.Client(base_url=BACKEND_URL, timeout=30)
+def lease_headers(token: int | None) -> dict[str, str]:
+    """Return the header that carries a lease token, if there is one."""
+    return {} if token is None else {"Lease-Token": str(token)}
 
 
-def call(method: str, path: str, body: dict[str, Any] | None = None) -> str:
+def backend(token: int | None = None) -> httpx.Client:
+    """Return a client for the UnderCover backend, sending the lease token if given."""
+    return httpx.Client(base_url=BACKEND_URL, timeout=30, headers=lease_headers(token))
+
+
+def call(
+    method: str, path: str, body: dict[str, Any] | None = None, token: int | None = None
+) -> str:
     """Call the backend and return its reply, or the reason it refused."""
-    with backend() as client:
+    with backend(token) as client:
         response = client.request(method, path, json=body)
     if response.is_client_error:
         return f"Refused ({response.status_code}): {response.json()['detail']}"
@@ -60,20 +73,73 @@ def get(path: str) -> Any:
         return client.get(path).raise_for_status().json()
 
 
-def tools_for(claim_id: str) -> list[BaseTool]:
+class NotWaiting(Exception):
+    """The claim could not be started, so this run must leave it alone."""
+
+
+class Lease:
+    """This worker's hold on one claim: the token its writes carry, kept alive.
+
+    take() starts the claim and gets the token. Inside a with block, a thread
+    renews the lease, so the claim isn't taken over while the model is slow.
+    """
+
+    def __init__(self, claim_id: str) -> None:
+        self.claim_id = claim_id
+        self.token: int | None = None
+        self.lost = False
+        self._stop = threading.Event()
+        self._renewer: threading.Thread | None = None
+
+    def take(self) -> None:
+        """Start the claim and keep its token, or raise NotWaiting."""
+        with backend() as client:
+            started = client.post(f"/api/claims/{self.claim_id}/start")
+        if started.status_code == httpx.codes.CONFLICT:
+            raise NotWaiting(started.json()["detail"])
+        self.token = started.raise_for_status().json()["lease_token"]
+
+    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> str:
+        """Call the backend with this lease's token."""
+        return call(method, path, body, self.token)
+
+    def renew(self) -> None:
+        """Renew the lease until told to stop, or until it is lost."""
+        while not self._stop.wait(RENEW_SECONDS):
+            try:
+                reply = self.call("POST", f"/api/claims/{self.claim_id}/lease")
+            except httpx.HTTPError:
+                continue  # the next renewal tries again, well before the lease ends
+            if reply.startswith("Refused"):
+                self.lost = True
+                return
+
+    def __enter__(self) -> "Lease":
+        self._renewer = threading.Thread(target=self.renew, daemon=True)
+        self._renewer.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._renewer is not None:
+            self._renewer.join()
+
+
+def tools_for(lease: Lease) -> list[BaseTool]:
     """Return the claim agent's tools, bound to the one claim it is working.
 
     The model names no ids: the policy and customer come from the claim's own
-    record, so text inside a claim can't steer the agent to another claim.
+    record, so text inside a claim can't steer the agent to another claim. The
+    writes carry the lease token, which the model never sees.
     """
+    claim_id = lease.claim_id
     claim = get(f"/api/claims/{claim_id}")
+    hidden = ("steps", "payment", *LEASE_FIELDS)
 
     @tool
     def get_claim() -> str:
         """Get the claim: the story, the items claimed and each document in full."""
-        return json.dumps(
-            {k: v for k, v in claim.items() if k not in ("steps", "payment")}
-        )
+        return json.dumps({k: v for k, v in claim.items() if k not in hidden})
 
     @tool
     def get_policy() -> str:
@@ -115,12 +181,12 @@ def tools_for(claim_id: str) -> list[BaseTool]:
             "reason": reason,
             "policy_section": policy_section,
         }
-        return call("POST", f"/api/claims/{claim_id}/decision", body)
+        return lease.call("POST", f"/api/claims/{claim_id}/decision", body)
 
     @tool
     def pay_claim(amount: float) -> str:
         """Pay the approved claim its payout."""
-        return call("POST", f"/api/claims/{claim_id}/payment", {"amount": amount})
+        return lease.call("POST", f"/api/claims/{claim_id}/payment", {"amount": amount})
 
     return [
         get_claim,
@@ -139,16 +205,16 @@ class StepRecorder(BaseCallbackHandler):
 
     raise_error = True
 
-    def __init__(self, claim_id: str) -> None:
-        self.claim_id = claim_id
+    def __init__(self, lease: Lease) -> None:
+        self.lease = lease
         self.tool_names: dict[UUID, str] = {}
 
     def record(self, kind: str, name: str, content: str) -> None:
-        """Post one step to the backend."""
+        """Post one step to the backend; a lost lease stops the agent here."""
         step = {"kind": kind, "name": name, "content": content[:STEP_LENGTH]}
-        with backend() as client:
+        with backend(self.lease.token) as client:
             client.post(
-                f"/api/claims/{self.claim_id}/steps", json=step
+                f"/api/claims/{self.lease.claim_id}/steps", json=step
             ).raise_for_status()
 
     def on_tool_start(
@@ -216,35 +282,33 @@ def claim_prompt() -> str:
     return "\n\n".join([get("/api/instructions")["claim"], *sections])
 
 
-class NotWaiting(Exception):
-    """The claim could not be started, so this run must leave it alone."""
-
-
-def run(claim_id: str, thread_id: str, llm: BaseChatModel | None = None) -> str:
-    """Run the claim agent on one claim and return its one-line reply.
+def run(lease: Lease, thread_id: str, llm: BaseChatModel | None = None) -> str:
+    """Take the lease's claim, run the claim agent on it, and return its reply.
 
     Raises NotWaiting when the claim can't be started, and any other error when
-    the agent fails; the caller decides what happens to the claim.
+    the agent fails; the caller decides what happens to the claim, with the lease.
     """
     system_prompt = claim_prompt()
-    with backend() as client:
-        started = client.post(f"/api/claims/{claim_id}/start")
-    if started.status_code == httpx.codes.CONFLICT:
-        raise NotWaiting(started.json()["detail"])
-    started.raise_for_status()
+    lease.take()
+    claim_id = lease.claim_id
     agent = create_agent(
         llm or model(),
-        tools=tools_for(claim_id),
+        tools=tools_for(lease),
         system_prompt=system_prompt,
         middleware=middleware(),
     )
-    result = agent.invoke(
-        {"messages": [{"role": "user", "content": f"Please decide claim {claim_id}."}]},
-        config={
-            "configurable": {"thread_id": thread_id},
-            "callbacks": [StepRecorder(claim_id)],
-        },
-    )
+    with lease:
+        result = agent.invoke(
+            {
+                "messages": [
+                    {"role": "user", "content": f"Please decide claim {claim_id}."}
+                ]
+            },
+            config={
+                "configurable": {"thread_id": thread_id},
+                "callbacks": [StepRecorder(lease)],
+            },
+        )
     return result["messages"][-1].text
 
 

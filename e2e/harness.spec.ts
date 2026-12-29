@@ -1,5 +1,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 
+import { take } from "./lease";
+
 function todo(claimId: string, status: string) {
   return { claim_id: claimId, text: `Decide ${claimId}`, status };
 }
@@ -7,9 +9,13 @@ function todo(claimId: string, status: string) {
 async function step(
   request: APIRequestContext,
   claimId: string,
+  lease: Record<string, string>,
   data: { kind: string; name: string; content: string },
 ) {
-  const response = await request.post(`/api/claims/${claimId}/steps`, { data });
+  const response = await request.post(`/api/claims/${claimId}/steps`, {
+    headers: lease,
+    data,
+  });
   expect(response.ok()).toBe(true);
 }
 
@@ -53,9 +59,9 @@ test("the run's to-do list fills in and is ticked off live", async ({
 });
 
 test("a claim shows the sections the agent read", async ({ page, request }) => {
-  expect((await request.post("/api/claims/CLM-1012/start")).ok()).toBe(true);
+  const lease = await take(request, "CLM-1012");
   const section = await request.get("/api/documents/manual/sections/7");
-  await step(request, "CLM-1012", {
+  await step(request, "CLM-1012", lease, {
     kind: "tool_result",
     name: "read_section",
     content: await section.text(),
@@ -73,8 +79,9 @@ test("a claim that fails twice is left for a handler", async ({
   await page.goto("/claims/CLM-1014");
   await expect(page.getByRole("status")).toHaveText("Live");
   for (const error of ["The model timed out.", "The provider failed."]) {
-    expect((await request.post("/api/claims/CLM-1014/start")).ok()).toBe(true);
+    const lease = await take(request, "CLM-1014");
     const released = await request.post("/api/claims/CLM-1014/release", {
+      headers: lease,
       data: { error },
     });
     expect(released.ok()).toBe(true);

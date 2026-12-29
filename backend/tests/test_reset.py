@@ -12,7 +12,9 @@ def test_reset_puts_every_claim_back_in_the_queue(capsys):
     claim = "/api/claims/CLM-1001"
     client.post(f"{claim}/start")
     client.post(
-        f"{claim}/steps", json={"kind": "message", "name": "agent", "content": "Hi"}
+        f"{claim}/steps",
+        json={"kind": "message", "name": "agent", "content": "Hi"},
+        headers={"Lease-Token": "1"},
     )
     assert client.get(claim).json()["state"] == "in_progress"
 

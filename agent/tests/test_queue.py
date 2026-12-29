@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage
 
 from agent import __main__ as cli
 from agent import main, queue_agent
-from agent.tests.test_agent import BrokenModel, calls, stub
+from agent.tests.test_agent import BrokenModel, StubModel, calls, expire, stub
 from backend.main import app
 
 client = TestClient(app)
@@ -21,7 +21,11 @@ DECLINE = {
 
 @pytest.fixture(autouse=True)
 def test_backend(monkeypatch):
-    monkeypatch.setattr(main, "backend", lambda: TestClient(app))
+    monkeypatch.setattr(
+        main,
+        "backend",
+        lambda token=None: TestClient(app, headers=main.lease_headers(token)),
+    )
     monkeypatch.setattr(main, "RETRY_DELAY", 0)
 
 
@@ -236,3 +240,39 @@ def test_the_command_line(monkeypatch, capsys):
     assert worked == ["CLM-1005"]
     assert runs == [5, 25]
     assert "CLM-1005: working" in capsys.readouterr().out
+
+
+def test_a_worker_whose_claim_was_taken_over_stops_and_touches_nothing():
+    """A slow worker loses its lease: its writes are refused, and it says so."""
+    taken = []
+
+    class TakenOver(StubModel):
+        def _generate(self, *args, **kwargs):
+            if not taken:
+                # While the model thinks, the lease runs out and another run takes it.
+                expire("CLM-1001")
+                client.post("/api/runs", json={"cap": 1})
+                taken.append(client.post("/api/claims/CLM-1001/start").json())
+            return super()._generate(*args, **kwargs)
+
+    llm = TakenOver(messages=iter([calls(("record_decision", DECLINE))]))
+    reply = queue_agent.work("CLM-1001", llm)
+    assert reply.startswith("CLM-1001 | failed:")
+    assert reply.endswith("| another worker holds it now")
+    claim = client.get("/api/claims/CLM-1001").json()
+    assert (claim["state"], claim["decision"]) == ("in_progress", None)
+    assert claim["lease_token"] == taken[0]["lease_token"]
+    assert [s["kind"] for s in claim["steps"]] == ["error"]
+
+
+def test_a_failure_before_the_claim_is_taken_leaves_it_waiting(monkeypatch):
+    def unreachable():
+        raise ConnectionError("The backend is down.")
+
+    monkeypatch.setattr(main, "claim_prompt", unreachable)
+    reply = queue_agent.work("CLM-1001", declines("CLM-1001"))
+    assert reply == (
+        "CLM-1001 | failed before starting: ConnectionError: The backend is down. "
+        "| still waiting"
+    )
+    assert state("CLM-1001") == "waiting"

@@ -43,6 +43,11 @@ claims = Table(
     Column("documents", JSON, nullable=False),
     Column("state", String, nullable=False),
     Column("attempts", Integer, nullable=False),
+    # The fencing token: it goes up each time the claim is taken or released, and
+    # every write about the claim must carry the current one.
+    Column("lease_token", Integer, nullable=False),
+    # When the worker holding the claim stops counting as alive, unless it renews.
+    Column("lease_expires_at", String),
     Column("decision", String),
     Column("payout", Float),
     Column("reason", Text),
@@ -141,6 +146,7 @@ def seed(engine: Engine) -> None:
                     **{k: v for k, v in claim.items() if k != "status"},
                     "state": "waiting",
                     "attempts": 0,
+                    "lease_token": 0,
                 }
                 for claim in read_json("claims.json")
             ],
